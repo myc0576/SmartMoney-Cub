@@ -24,6 +24,9 @@ snapshots/
 watchlists/
 tmp/
 
+# Local-only archives must never be committed.
+.local-archive/
+
 artifacts/*
 !artifacts/.gitkeep
 !artifacts/open_source_check.md
