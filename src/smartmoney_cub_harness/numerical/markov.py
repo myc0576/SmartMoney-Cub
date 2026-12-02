@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from operator import mul
+from typing import Any, Sequence
 
 from smartmoney_cub_harness.schemas import SAFETY_DECLARATION
 
 MAX_DIMENSION = 128
 MAX_STEPS = 10000
 PROBABILITY_TOLERANCE = 1e-9
+
+_sumprod = getattr(math, "sumprod", None)
+
+
+def _dot(a: Sequence[float], b: Sequence[float]) -> float:
+    if _sumprod is not None:
+        return float(_sumprod(a, b))
+    return float(sum(map(mul, a, b)))
 
 
 class MarkovValidationError(ValueError, TypeError):
@@ -209,20 +218,18 @@ def propagate_markov(request: dict[str, Any]) -> dict[str, Any]:
     if steps > 0:
         p = steps
         M = [row[:] for row in transition_matrix]
+        dot = _sumprod if _sumprod is not None else _dot
         while p > 0:
             if p & 1:
                 # v = v * M (row-vector by matrix)
                 # v[j] = sum(v[i] * M[i][j])
-                v = [sum(v[i] * M[i][j] for i in range(n)) for j in range(n)]
+                v = [dot(v, col_m) for col_m in zip(*M)]
                 vector_multiplications += 1
             if p > 1:
                 # M = M * M
-                # Transpose M for cache-locality and fast row dot products
-                M_t = [[M[r][c] for r in range(n)] for c in range(n)]
-                M = [
-                    [sum(row_m[k] * col_m[k] for k in range(n)) for col_m in M_t]
-                    for row_m in M
-                ]
+                # Transpose M once via zip(*M) for fast C-level row/column dot products
+                M_t = list(zip(*M))
+                M = [[dot(row_m, col_m) for col_m in M_t] for row_m in M]
                 squaring_steps += 1
             p >>= 1
 
@@ -236,7 +243,8 @@ def propagate_markov(request: dict[str, Any]) -> dict[str, Any]:
     distribution = [x / total for x in clamped]
 
     # Calculate stationary residual L1 norm: ||p * P - p||_1
-    p_next = [sum(distribution[i] * transition_matrix[i][j] for i in range(n)) for j in range(n)]
+    dot = _sumprod if _sumprod is not None else _dot
+    p_next = [dot(distribution, col_p) for col_p in zip(*transition_matrix)]
     stationary_residual_l1 = float(sum(abs(p_next[j] - distribution[j]) for j in range(n)))
 
     diagnostics: dict[str, Any] = {
