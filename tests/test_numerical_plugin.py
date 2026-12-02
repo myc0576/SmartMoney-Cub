@@ -121,7 +121,7 @@ def test_plugin_run_inverse_linear_real_subprocess(tmp_path: Path) -> None:
         plugin_dirs=[str(NUMERICAL_PLUGIN_DIR)],
         state_db=db,
     )
-    assert result["status"] == "ok"
+    assert result["status"] == "ok", result.get("envelope", {}).get("error") or result.get("error")
     envelope = result["envelope"]
     assert envelope["plugin_id"] == "research.numerical"
     assert envelope["capability"] == "numerical_analysis"
@@ -135,6 +135,7 @@ def test_plugin_run_inverse_linear_real_subprocess(tmp_path: Path) -> None:
     assert output["status"] == "ok"
     assert output["operation"] == "inverse_linear"
     assert output["safety"] == SAFETY_DECLARATION
+    assert output["solver"]["name"] == "scipy.optimize.lsq_linear"
     assert len(output["estimates"]) == 2
     assert output["estimates"][0] == pytest.approx(1.0, rel=1e-2)
     assert output["estimates"][1] == pytest.approx(1.0, rel=1e-2)
