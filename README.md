@@ -159,9 +159,9 @@ Read-only. Human-in-the-loop. Built for review, discipline, and rule evolution.
 
 This project is for research, journaling, review, and educational workflow design only. It is not financial advice, not a stock recommendation service, not price prediction, and not a trading execution system. Any account, screenshot, or trading-record input is used only for the user's own journal and structured review.
 
-The harness is read-only with respect to markets and execution, and writable with
-respect to your own journal. Your trades, notes, and backtest runs live in your
-local or tenant store and are never committed to this repository.
+The harness is permanently read-only with respect to markets and execution, and
+writable with respect to your own journal. Your trades, notes, and backtest runs
+live in your local or tenant store and are never committed to this repository.
 
 Every manifest, decision, outcome, evaluation, registry, and doctor output carries:
 
@@ -170,8 +170,8 @@ READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE
 ```
 
 The declaration asserts the execution ban, and nothing more. It does not mean the
-harness cannot write: it writes your journal and your reports, and it never places,
-cancels, or modifies anything at a broker.
+harness cannot write: it writes your journal and your reports, and it never places
+or cancels orders, modifies a broker account, or automates trading.
 
 ## The Story
 
