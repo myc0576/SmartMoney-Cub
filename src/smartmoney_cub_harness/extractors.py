@@ -470,8 +470,13 @@ def extract_pdf(content: bytes, *, file_name: str, portfolio_id: str) -> dict[st
         import pypdf  # noqa: PLC0415 - optional dependency, imported on demand
 
         engine_version = getattr(pypdf, "__version__", "unknown")
-        reader = pypdf.PdfReader(io.BytesIO(content))
-        text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        try:
+            reader = pypdf.PdfReader(io.BytesIO(content))
+            text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        except Exception:
+            # Malformed or non-standard PDFs fall back to the local OCR path
+            # rather than crashing with an uncaught parser exception.
+            text = ""
 
     if len(text.strip()) >= MIN_PDF_TEXT_CHARS:
         rows = parse_table_text(text, portfolio_id=portfolio_id)
