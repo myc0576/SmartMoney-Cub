@@ -1,0 +1,1 @@
+{"data_sources":[{"available_at":"2026-07-10T09:00:00+08:00","data_quality_flag":"ok","fetch_time":"2026-07-10T09:00:00+08:00","name":"toy_source"}],"decision_time":"2026-07-10T09:30:00+08:00","mode":"offline","run_id":"toy-sample","safety":"READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE","schema":"smartmoney_cub_run_manifest.v1"}

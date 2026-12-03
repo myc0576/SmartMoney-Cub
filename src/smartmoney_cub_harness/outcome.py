@@ -183,3 +183,30 @@ def build_outcome(
     output_path = run_path / f"outcome_{horizon}.json"
     output_path.write_text(json.dumps(outcome, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return output_path
+
+
+def build_outcome_v2(
+    run_dir: str | Path, *, horizon: str, price_source: str | Path,
+    benchmark_source: str | Path | None = None,
+) -> Path:
+    """Explicit v2 entry point using local JSON slices."""
+    from smartmoney_cub_harness.evidence_pack import _json_object, _read_json
+    from smartmoney_cub_harness.manifest import validate_run_manifest
+    from smartmoney_cub_harness.outcome_v2 import _time, compute_outcome_v2, write_outcome_v2
+
+    run = Path(run_dir).expanduser()
+    decision = _read_json(run / "decision.json")
+    manifest = _read_json(run / "run_manifest.json")
+    decision_asof = manifest["decision_time"]
+    errors = validate_run_manifest(manifest)["errors"]
+    if any(error.startswith("future_leakage:") for error in errors):
+        raise ValueError("future_leakage:manifest")
+    if decision.get("available_at") is not None and _time(decision["available_at"]) > _time(decision_asof):
+        raise ValueError("future_leakage:decision")
+    market_bytes = Path(price_source).expanduser().read_bytes()
+    benchmark_bytes = Path(benchmark_source).expanduser().read_bytes() if benchmark_source is not None else None
+    result = compute_outcome_v2(
+        decision, _json_object(market_bytes), horizon=horizon, decision_asof=decision_asof,
+        benchmark_slice=_json_object(benchmark_bytes) if benchmark_bytes is not None else None,
+    )
+    return write_outcome_v2(run, result, market_bytes, benchmark_bytes)

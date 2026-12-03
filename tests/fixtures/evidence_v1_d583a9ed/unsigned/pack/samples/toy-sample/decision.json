@@ -1,0 +1,1 @@
+{"action_label":"ALERT","available_at":"2026-07-10T09:00:00+08:00","data_quality_flag":"ok","data_source":"toy_source","give_up_conditions":["pattern_failed"],"invalidation_price":9.5,"safety":"READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE","time_stop":"d1_close"}

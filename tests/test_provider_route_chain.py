@@ -44,6 +44,9 @@ class MockProviderHandler(BaseHTTPRequestHandler):
         pass  # Quiet test output
 
     def do_POST(self) -> None:
+        # Drain the POST before closing the connection so the client can read
+        # the mock error body without racing a TCP reset.
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
         MockProviderHandler.request_count += 1
         scenario = MockProviderHandler.scenario
 
@@ -266,7 +269,8 @@ def test_error_classification_invalid_request_400() -> None:
 # Tests for Actionable 403 Quota Result
 # ---------------------------------------------------------------------------
 
-def test_403_quota_actionable_result(mock_server: str) -> None:
+@pytest.mark.parametrize("content", ["hi", "a" * 128_000], ids=["short", "large"])
+def test_403_quota_actionable_result(mock_server: str, content: str) -> None:
     MockProviderHandler.scenario = "quota_403"
     provider = {
         "provider_id": ALPHATECH_PROVIDER_ID,
@@ -276,7 +280,7 @@ def test_403_quota_actionable_result(mock_server: str) -> None:
         "portal_url": "https://alphatech.net.cn",
     }
     with pytest.raises(ClassifiedProviderError) as exc_info:
-        list(stream_chat(provider, model="gpt-5.6-sol", messages=[{"role": "user", "content": "hi"}]))
+        list(stream_chat(provider, model="gpt-5.6-sol", messages=[{"role": "user", "content": content}]))
 
     err = exc_info.value
     assert err.code == ProviderErrorCode.INSUFFICIENT_QUOTA

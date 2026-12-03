@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -10,13 +12,14 @@ from typing import Any
 from smartmoney_cub_harness.case_bank import collect_offline_case
 from smartmoney_cub_harness.evaluator import evaluate_decision
 from smartmoney_cub_harness.evolution_ledger import append_ledger_event
+from smartmoney_cub_harness.local_files import atomic_write_bytes
 from smartmoney_cub_harness.loop_state import initial_state, load_state, mark_stage, now_iso, write_state
 from smartmoney_cub_harness.manifest import validate_run_manifest
 from smartmoney_cub_harness.memory import save_memory_record
 from smartmoney_cub_harness.private_input import fingerprint_file, load_private_cases
 from smartmoney_cub_harness.registry import promotion_blockers, register_candidate
 from smartmoney_cub_harness.run_capture import safe_name
-from smartmoney_cub_harness.safety import redact
+from smartmoney_cub_harness.safety import redact, valid_execution_id
 from smartmoney_cub_harness.schemas import (
     MANIFEST_SCHEMA,
     PROMOTION_PACKET_SCHEMA,
@@ -24,6 +27,7 @@ from smartmoney_cub_harness.schemas import (
     SELF_EVOLVE_CONTRACT_SCHEMA,
     VALID_HORIZONS,
 )
+from smartmoney_cub_harness.task_ledger import Task, TaskLedger
 
 SELF_EVOLVE_LOOP_NAME = "private_csv_budgeted_self_evolve_loop"
 FORBIDDEN_CAPABILITIES = (
@@ -43,7 +47,7 @@ def _new_loop_id() -> str:
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(redact(payload), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_bytes(path, (json.dumps(redact(payload), ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -82,6 +86,7 @@ def _write_contract(
     loop_dir: Path,
     input_csv: str | Path,
     loop_id: str,
+    execution_id: str,
     max_iterations: int,
     time_budget_min: float,
     horizon: str,
@@ -89,6 +94,7 @@ def _write_contract(
     contract = {
         "schema": SELF_EVOLVE_CONTRACT_SCHEMA,
         "loop_id": loop_id,
+        "execution_id": execution_id,
         "loop_name": SELF_EVOLVE_LOOP_NAME,
         "created_at": now_iso(),
         "input_fingerprint": fingerprint_file(input_csv),
@@ -116,22 +122,30 @@ def _write_contract(
 
 def _load_or_create_loop(
     *,
+    task: Task,
     input_csv: str | Path,
-    state_root: str | Path,
-    resume: str | None,
+    loop_dir: Path,
+    resume: bool,
     max_iterations: int,
     time_budget_min: float,
     horizon: str,
-) -> tuple[str, Path, dict[str, Any], dict[str, Any]]:
-    root = Path(state_root)
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    loop_id = loop_dir.name
     if resume:
-        loop_id = resume
-        loop_dir = root / loop_id
         state = load_state(loop_dir)
         contract = _read_json(_contract_path(loop_dir))
         current_fingerprint = fingerprint_file(input_csv)
         if current_fingerprint.get("sha256") != (contract.get("input_fingerprint") or {}).get("sha256"):
             raise ValueError("resume_input_csv_fingerprint_mismatch")
+        execution_id = contract.get("execution_id")
+        if valid_execution_id(execution_id):
+            task.bind_execution(execution_id)
+        else:
+            contract["execution_id"] = task.execution_id
+            _write_json(_contract_path(loop_dir), contract)
+        if state.get("execution_id") != task.execution_id:
+            state["execution_id"] = task.execution_id
+            state = write_state(loop_dir, state)
         _append_trace(
             loop_dir,
             {
@@ -139,21 +153,21 @@ def _load_or_create_loop(
                 "step": "resume_contract",
                 "status": "ok",
                 "loop_id": loop_id,
-                "input": {"resume": resume},
+                "execution_id": task.execution_id,
+                "input": {"resume": loop_id},
                 "output": {"state_path": "loop_state.json"},
             },
         )
-        return loop_id, loop_dir, state, contract
+        return state, contract
 
-    loop_id = _new_loop_id()
-    loop_dir = root / loop_id
-    loop_dir.mkdir(parents=True, exist_ok=False)
     state = initial_state(loop_id, max_iterations=max_iterations, horizon=horizon)
+    state["execution_id"] = task.execution_id
     state = write_state(loop_dir, state)
     contract = _write_contract(
         loop_dir=loop_dir,
         input_csv=input_csv,
         loop_id=loop_id,
+        execution_id=task.execution_id,
         max_iterations=max_iterations,
         time_budget_min=time_budget_min,
         horizon=horizon,
@@ -165,6 +179,7 @@ def _load_or_create_loop(
             "step": "write_contract",
             "status": "ok",
             "loop_id": loop_id,
+            "execution_id": task.execution_id,
             "input": {"horizon": horizon, "max_iterations": max_iterations},
             "output": {"contract_path": "contract.json", "state_path": "loop_state.json"},
         },
@@ -177,7 +192,7 @@ def _load_or_create_loop(
         message="contract and initial state written",
         artifact_paths={"contract": "contract.json", "loop_state": "loop_state.json"},
     )
-    return loop_id, loop_dir, state, contract
+    return state, contract
 
 
 def _manifest_for_case(case: dict[str, Any], case_dir: Path) -> dict[str, Any]:
@@ -325,6 +340,7 @@ def _write_promotion_packet(
         "schema": PROMOTION_PACKET_SCHEMA,
         "status": "promotion_recommended" if not blockers else "blocked_challenger",
         "created_at": now_iso(),
+        "execution_id": candidate["execution_id"],
         "candidate": candidate,
         "registry_status": registry_status,
         "blockers": blockers,
@@ -430,15 +446,18 @@ def _process_case(
     case: dict[str, Any],
     index: int,
     evaluations: list[dict[str, Any]],
+    parent_execution_id: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     case_id = str(case.get("case_id") or f"case-{index}")
     case_dir = loop_dir / "cases" / f"{index:04d}-{safe_name(case_id)}"
     case_dir.mkdir(parents=True, exist_ok=True)
 
-    manifest = _manifest_for_case(case, case_dir)
+    execution_id = str(uuid.uuid5(uuid.UUID(parent_execution_id), f"case:{index}"))
+    provenance = {"execution_id": execution_id, "parent_execution_id": parent_execution_id}
+    manifest = {**_manifest_for_case(case, case_dir), **provenance}
     manifest_validation = validate_run_manifest(manifest)
-    decision = case["decision"]
-    outcome = case["outcome"]
+    decision = {**case["decision"], **provenance}
+    outcome = {**case["outcome"], **provenance}
 
     _write_json(case_dir / "run_manifest.json", manifest)
     _write_json(case_dir / "manifest_validation.json", manifest_validation)
@@ -462,16 +481,15 @@ def _process_case(
 
     case_result = collect_offline_case(case_dir, case_dir / "case_record.json")
     memory_result = save_memory_record(case_dir / "case_record.json", case_dir / "memory.md")
-    evaluations.append(evaluation)
-
-    metrics = _aggregate_metrics(evaluations)
-    candidate = _candidate_from_metrics(metrics)
+    metrics = _aggregate_metrics([*evaluations, evaluation])
+    candidate = {**_candidate_from_metrics(metrics), "execution_id": parent_execution_id}
     registry_result = register_candidate(loop_dir / "rule_registry.json", candidate, confirm_promote=False)
     append_ledger_event(
         loop_dir / "evolution_ledger.jsonl",
         "self_evolve_case_reviewed",
         {
             "case_id": case_id,
+            **provenance,
             "grade": evaluation.get("grade"),
             "case_record": f"cases/{case_dir.name}/case_record.json",
             "memory_record": f"cases/{case_dir.name}/memory.md",
@@ -511,26 +529,87 @@ def run_self_evolve(
     horizon: str,
     state_root: str | Path = "state/self_evolve",
     resume: str | None = None,
+    task_root: str | Path | None = None,
+    workspace_db: str | Path | None = None,
 ) -> dict[str, Any]:
-    if max_iterations < 1:
-        raise ValueError("max_iterations must be >= 1")
-    if time_budget_min < 0:
-        raise ValueError("time_budget_min must be >= 0")
-    if horizon not in VALID_HORIZONS:
-        raise ValueError("horizon must be one of: d1, d3")
+    root = Path(state_root).expanduser()
+    with TaskLedger(task_root or root).start("self-evolve") as task:
+        if max_iterations < 1:
+            raise ValueError("max_iterations must be >= 1")
+        if time_budget_min < 0:
+            raise ValueError("time_budget_min must be >= 0")
+        if horizon not in VALID_HORIZONS:
+            raise ValueError("horizon must be one of: d1, d3")
+        if resume is not None and (resume != safe_name(resume) or not resume):
+            raise ValueError("invalid_loop_id")
+        loop_dir = root / (resume or _new_loop_id())
+        if resume is None:
+            loop_dir.mkdir(parents=True, exist_ok=False)
+        elif not (loop_dir / "loop_state.json").is_file():
+            raise ValueError("missing_loop_state")
 
+        # SQLite releases this per-loop lock on abrupt exit, so another process can resume.
+        with closing(sqlite3.connect(loop_dir / ".resume.sqlite3", timeout=0)) as lock:
+            try:
+                lock.execute("BEGIN EXCLUSIVE")
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY or str(exc) == "database is locked":
+                    task.mark("blocked", {"code": "loop_already_running"})
+                    raise ValueError("loop_already_running") from exc
+                raise
+            result = _run_self_evolve(
+                task, input_csv, max_iterations, time_budget_min, horizon, loop_dir, resume is not None
+            )
+            if workspace_db is not None:
+                from smartmoney_cub_harness.workspace_cli import sync_registry_file_to_workspace
+
+                task.checkpoint("sync_workspace", recovery_mode="resume_self_evolve", loop_id=loop_dir.name)
+                with task.step("sync_workspace"):
+                    result["workspace_sync"] = sync_registry_file_to_workspace(
+                        loop_dir / "rule_registry.json", db_path=workspace_db
+                    )
+                task.checkpoint(
+                    "workspace_synced", loop_id=loop_dir.name,
+                    remaining_cases=result["remaining_cases"],
+                    recovery_mode="resume_self_evolve" if result["remaining_cases"] else "complete",
+                    state_path=task.ledger.display_path(loop_dir / "loop_state.json"),
+                )
+            return result
+
+
+def _run_self_evolve(
+    task: Task,
+    input_csv: str | Path,
+    max_iterations: int,
+    time_budget_min: float,
+    horizon: str,
+    loop_dir: Path,
+    resume: bool,
+) -> dict[str, Any]:
     started = time.monotonic()
-    loop_id, loop_dir, state, contract = _load_or_create_loop(
-        input_csv=input_csv,
-        state_root=state_root,
-        resume=resume,
-        max_iterations=max_iterations,
-        time_budget_min=time_budget_min,
-        horizon=horizon,
+    loop_id = loop_dir.name
+    with task.step("load_contract" if resume else "write_contract"):
+        state, contract = _load_or_create_loop(
+            task=task,
+            input_csv=input_csv,
+            loop_dir=loop_dir,
+            resume=resume,
+            max_iterations=max_iterations,
+            time_budget_min=time_budget_min,
+            horizon=horizon,
+        )
+    task.checkpoint(
+        "contract_ready", recovery_mode="resume_self_evolve", loop_id=loop_id,
+        state_path=task.ledger.display_path(loop_dir / "loop_state.json"), horizon=horizon,
     )
 
-    validation = load_private_cases(input_csv, horizon=horizon)
-    _write_json(loop_dir / "input_validation.json", validation)
+    with task.step("validate_private_csv") as step:
+        validation = load_private_cases(input_csv, horizon=horizon)
+        _write_json(loop_dir / "input_validation.json", validation)
+        if not validation.get("ok"):
+            failure = {"code": "validation_failed", "errors": validation.get("errors", [])}
+            step.mark("failed", failure)
+            task.mark("failed", failure)
     _append_trace(
         loop_dir,
         {
@@ -538,6 +617,7 @@ def run_self_evolve(
             "step": "validate_private_csv",
             "status": "ok" if validation.get("ok") else "failed",
             "loop_id": loop_id,
+            "execution_id": task.execution_id,
             "input": {"horizon": horizon},
             "output": {
                 "case_count": validation.get("case_count", 0),
@@ -554,6 +634,10 @@ def run_self_evolve(
             status="failed",
             message="private CSV validation failed",
             artifact_paths={"input_validation": "input_validation.json"},
+        )
+        task.checkpoint(
+            "input_validation_failed", recovery_mode="rerun", loop_id=loop_id,
+            validation_path=task.ledger.display_path(loop_dir / "input_validation.json"),
         )
         raise ValueError("private_csv_validation_failed:" + ",".join(validation.get("errors", [])))
 
@@ -587,6 +671,10 @@ def run_self_evolve(
             status="running",
             message=f"processing {case_id}",
         )
+        task.checkpoint(
+            "case_started", loop_id=loop_id, case_index=index,
+            state_path=task.ledger.display_path(loop_dir / "loop_state.json"),
+        )
         _append_trace(
             loop_dir,
             {
@@ -594,13 +682,20 @@ def run_self_evolve(
                 "step": "start_case",
                 "status": "ok",
                 "loop_id": loop_id,
+                "execution_id": task.execution_id,
                 "case_id": case_id,
                 "input": {"row_number": case.get("row_number")},
                 "output": {"case_id": case_id},
             },
         )
         try:
-            result, evaluation = _process_case(loop_dir=loop_dir, case=case, index=index, evaluations=evaluations)
+            with task.step(f"review_case:{index}") as step:
+                result, evaluation = _process_case(
+                    loop_dir=loop_dir, case=case, index=index, evaluations=evaluations,
+                    parent_execution_id=task.execution_id,
+                )
+                if not result["manifest_ok"] or result["grade"] in {"invalid", "not_evaluated"}:
+                    step.mark("pending_review", {"code": "validation_failed", "grade": result["grade"]})
         except Exception as exc:
             failed = list(state.get("failed_case_ids", []))
             if case_id not in failed:
@@ -620,6 +715,7 @@ def run_self_evolve(
                     "step": "case_failed",
                     "status": "failed",
                     "loop_id": loop_id,
+                    "execution_id": task.execution_id,
                     "case_id": case_id,
                     "input": {"case_id": case_id},
                     "output": {"error": str(exc)},
@@ -631,6 +727,7 @@ def run_self_evolve(
         if case_id not in completed:
             completed.append(case_id)
         state["completed_case_ids"] = completed
+        state["failed_case_ids"] = [item for item in state.get("failed_case_ids", []) if item != case_id]
         state["restart_cursor"] = None
         state = mark_stage(
             loop_dir,
@@ -640,6 +737,11 @@ def run_self_evolve(
             message=f"completed {case_id}",
             artifact_paths=result["artifacts"],
         )
+        evaluations.append(evaluation)
+        task.checkpoint(
+            "case_completed", loop_id=loop_id, completed_cases=len(completed),
+            state_path=task.ledger.display_path(loop_dir / "loop_state.json"),
+        )
         _append_trace(
             loop_dir,
             {
@@ -647,6 +749,7 @@ def run_self_evolve(
                 "step": "evaluate_case",
                 "status": "ok",
                 "loop_id": loop_id,
+                "execution_id": task.execution_id,
                 "case_id": case_id,
                 "input": {"case_id": case_id},
                 "output": {"grade": evaluation.get("grade"), "metrics": result.get("metrics")},
@@ -659,6 +762,7 @@ def run_self_evolve(
                 "step": "register_challenger",
                 "status": "ok",
                 "loop_id": loop_id,
+                "execution_id": task.execution_id,
                 "case_id": case_id,
                 "input": {"metrics": result.get("metrics")},
                 "output": result.get("registry_result"),
@@ -667,24 +771,26 @@ def run_self_evolve(
         processed_this_run += 1
 
     final_completed_ids = set(str(item) for item in state.get("completed_case_ids", []))
-    final_evaluations = _read_case_evaluations(loop_dir, final_completed_ids)
-    metrics = _aggregate_metrics(final_evaluations)
-    candidate = _candidate_from_metrics(metrics)
-    registry_result = register_candidate(loop_dir / "rule_registry.json", candidate, confirm_promote=False)
-    packet = _write_promotion_packet(
-        loop_dir=loop_dir,
-        candidate=candidate,
-        registry_status=registry_result.get("status"),
-        registry_reasons=registry_result.get("reasons", []),
-    )
-    report_rel = _write_report(
-        loop_dir=loop_dir,
-        loop_id=loop_id,
-        contract=contract,
-        state=state,
-        metrics=metrics,
-        packet=packet,
-    )
+    with task.step("aggregate_and_register_challenger"):
+        final_evaluations = _read_case_evaluations(loop_dir, final_completed_ids)
+        metrics = _aggregate_metrics(final_evaluations)
+        candidate = {**_candidate_from_metrics(metrics), "execution_id": task.execution_id}
+        registry_result = register_candidate(loop_dir / "rule_registry.json", candidate, confirm_promote=False)
+        packet = _write_promotion_packet(
+            loop_dir=loop_dir,
+            candidate=candidate,
+            registry_status=registry_result.get("status"),
+            registry_reasons=registry_result.get("reasons", []),
+        )
+    with task.step("write_report"):
+        report_rel = _write_report(
+            loop_dir=loop_dir,
+            loop_id=loop_id,
+            contract=contract,
+            state=state,
+            metrics=metrics,
+            packet=packet,
+        )
     _append_trace(
         loop_dir,
         {
@@ -692,6 +798,7 @@ def run_self_evolve(
             "step": "write_final_report",
             "status": "ok",
             "loop_id": loop_id,
+            "execution_id": task.execution_id,
             "input": {"metrics": metrics},
             "output": {"report": report_rel, "promotion_packet": "promotion_packet.json"},
         },
@@ -711,11 +818,27 @@ def run_self_evolve(
         },
     )
 
+    remaining = len(cases) - len(final_completed_ids)
+    needs_confirmation = packet["status"] == "promotion_recommended"
+    if remaining:
+        task.mark("pending_review", {
+            "code": "cases_failed" if state["failed_case_ids"] else "cases_remaining", "remaining": remaining,
+        })
+    elif needs_confirmation:
+        task.mark("pending_review", {"code": "human_confirmation_required"})
+    task.checkpoint(
+        "report_written", recovery_mode="resume_self_evolve" if remaining else "complete",
+        loop_id=loop_id, state_path=task.ledger.display_path(loop_dir / "loop_state.json"),
+        remaining_cases=remaining,
+    )
+
     return redact(
         {
             "status": "ok",
             "loop_name": SELF_EVOLVE_LOOP_NAME,
             "loop_id": loop_id,
+            "execution_id": task.execution_id,
+            "task_id": task.task_id,
             "loop_dir": _display_path(loop_dir),
             "contract": _display_path(loop_dir / "contract.json"),
             "loop_state": _display_path(loop_dir / "loop_state.json"),
@@ -727,6 +850,7 @@ def run_self_evolve(
             "processed_this_run": processed_this_run,
             "completed_cases": len(state.get("completed_case_ids", [])),
             "failed_cases": len(state.get("failed_case_ids", [])),
+            "remaining_cases": remaining,
             "metrics": metrics,
             "promotion_status": packet.get("status"),
             "promotion_blockers": packet.get("blockers", []),

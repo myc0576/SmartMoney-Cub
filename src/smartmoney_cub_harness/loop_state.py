@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from smartmoney_cub_harness.local_files import atomic_write_bytes
 from smartmoney_cub_harness.safety import redact
 from smartmoney_cub_harness.schemas import SAFETY_DECLARATION, SELF_EVOLVE_STATE_SCHEMA
 
@@ -60,7 +61,7 @@ def write_state(loop_dir: str | Path, state: dict[str, Any]) -> dict[str, Any]:
     payload["network_required"] = False
     payload["telemetry"] = False
     payload["champion_mutated"] = bool(payload.get("champion_mutated", False))
-    path.write_text(json.dumps(redact(payload), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_bytes(path, (json.dumps(redact(payload), ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return payload
 
 

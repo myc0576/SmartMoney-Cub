@@ -5,12 +5,13 @@ import json
 import platform
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from smartmoney_cub_harness import __version__
 from smartmoney_cub_harness.benchmark.cli import handle_benchmark_cli, register_benchmark_commands
 from smartmoney_cub_harness.case_bank import collect_offline_case
 from smartmoney_cub_harness.evidence_pack import build_evidence_pack, replay_evidence_pack
+from smartmoney_cub_harness.evidence_signing import generate_keypair
 from smartmoney_cub_harness.evaluator import evaluate_decision
 from smartmoney_cub_harness.evolution_ledger import append_ledger_event
 from smartmoney_cub_harness.launcher import launcher_diagnostics
@@ -19,6 +20,7 @@ from smartmoney_cub_harness.loop import run_agent_loop
 from smartmoney_cub_harness.manifest import validate_run_manifest
 from smartmoney_cub_harness.memory import save_memory_record
 from smartmoney_cub_harness.mentor_fit import build_mentor_fit
+from smartmoney_cub_harness.mycevo_bridge import export_mycevo_candidate
 from smartmoney_cub_harness.outcome import build_outcome, resolve_price_source
 from smartmoney_cub_harness.plugin_cli import (
     plugin_catalog,
@@ -44,6 +46,7 @@ from smartmoney_cub_harness.safety import redact
 from smartmoney_cub_harness.schemas import SAFETY_DECLARATION
 from smartmoney_cub_harness.self_evolve import run_self_evolve
 from smartmoney_cub_harness.share_cli import build_share_pack_from_source
+from smartmoney_cub_harness.task_ledger import Task, TaskLedger, TaskStatus, run_ledger_root
 from smartmoney_cub_harness.trader_cli import run_trader_serve
 from smartmoney_cub_harness.tradingagents_adapter import (
     check_tradingagents_environment,
@@ -54,7 +57,6 @@ from smartmoney_cub_harness.workspace_cli import (
     DEFAULT_WORKSPACE_DB,
     confirm_promotion_with_workspace,
     sync_registry_candidate_to_workspace,
-    sync_registry_file_to_workspace,
     workspace_add_case,
     workspace_import_csv,
     workspace_list_cases,
@@ -80,12 +82,30 @@ def _print_json(payload: dict[str, Any]) -> None:
     print(json.dumps(redact(payload), ensure_ascii=False, indent=2))
 
 
-def evaluate_run(run_dir: str | Path, horizon: str = "d1") -> dict[str, Any]:
-    run_path = Path(run_dir)
+def _signature_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--trusted-key", action="append", default=[], help="Trusted Ed25519 public key in PEM format")
+    parser.add_argument("--trusted-keys-dir", help="Directory of trusted Ed25519 public keys")
+    parser.add_argument("--require-signature", action="store_true", help="Require a verified Ed25519 signature")
+
+
+def evaluate_run(
+    run_dir: str | Path, horizon: str = "d1", *, task_root: str | Path | None = None
+) -> dict[str, Any]:
+    run_path = Path(run_dir).expanduser()
+    ledger = TaskLedger(task_root or run_ledger_root(run_path))
+    with ledger.start("evaluate-run") as task:
+        return _evaluate_run(task, run_path, horizon)
+
+
+def _evaluate_run(task: Task, run_path: Path, horizon: str) -> dict[str, Any]:
     decision_path = run_path / "decision.json"
     outcome_path = run_path / f"outcome_{horizon}.json"
     eval_path = run_path / "eval.json"
-    decision = _read_json(decision_path)
+    with task.step("read_decision"):
+        decision = _read_json(decision_path)
+        task.bind_execution(decision.get("execution_id"))
+    task.checkpoint("decision_loaded", run_dir=task.ledger.display_path(run_path), horizon=horizon)
+    identifiers = {"execution_id": task.execution_id, "task_id": task.task_id}
     if str(decision.get("action_label", "")).upper() == "ERROR":
         result = {
             "status": "error_decision_not_evaluated",
@@ -93,12 +113,20 @@ def evaluate_run(run_dir: str | Path, horizon: str = "d1") -> dict[str, Any]:
             "decision_path": str(decision_path),
             "eval_path": str(eval_path),
             "safety": SAFETY_DECLARATION,
+            **identifiers,
         }
-        _write_json(eval_path, result)
+        with task.step("write_evaluation"):
+            _write_json(eval_path, result)
+        task.mark("pending_review", {"code": "validation_failed", "reason": result["status"]})
         return result
 
-    outcome = _read_json(outcome_path)
-    result = evaluate_decision(decision, outcome)
+    with task.step("evaluate") as step:
+        outcome = _read_json(outcome_path)
+        result = evaluate_decision(decision, outcome)
+        if result["grade"] in {"invalid", "not_evaluated"}:
+            failure = {"code": "validation_failed", "reason": result["grade"]}
+            step.mark("failed", failure)
+            task.mark("pending_review", failure)
     result.update(
         {
             "status": "evaluated",
@@ -106,9 +134,12 @@ def evaluate_run(run_dir: str | Path, horizon: str = "d1") -> dict[str, Any]:
             "outcome_path": str(outcome_path),
             "eval_path": str(eval_path),
             "safety": SAFETY_DECLARATION,
+            **identifiers,
         }
     )
-    _write_json(eval_path, result)
+    with task.step("write_evaluation"):
+        _write_json(eval_path, result)
+    task.checkpoint("evaluation_written", evaluation_path=task.ledger.display_path(eval_path), horizon=horizon)
     return result
 
 
@@ -170,7 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument(
         "--sandbox",
         action="store_true",
-        help="Write under tmp/sandbox; this does not isolate the subprocess",
+        help="Store artifacts under tmp/sandbox. OS process isolation is probed for every capture.",
     )
     capture.add_argument("--agent-name", default="external-agent")
     capture.add_argument("--agent-version")
@@ -182,20 +213,38 @@ def build_parser() -> argparse.ArgumentParser:
     build_evidence.add_argument("output_dir")
     build_evidence.add_argument("--sample", dest="sample_dirs", action="append", required=True)
     build_evidence.add_argument("--rule-candidate", required=True)
+    build_evidence.add_argument("--pack-version", choices=["v1", "v2"], default="v1")
     build_evidence.add_argument("--horizon", choices=["d1", "d3"], default="d1")
+    build_evidence.add_argument("--signing-key", help="Local Ed25519 private key in PEM format")
+    build_evidence.add_argument("--signer", default="local signer", help="Public signer name bound to the signature")
 
     replay_evidence = sub.add_parser(
         "replay-evidence-pack", help="Verify and replay a frozen evidence pack"
     )
     replay_evidence.add_argument("pack_dir")
+    _signature_options(replay_evidence)
+
+    keygen = sub.add_parser("keygen", help="Generate an Ed25519 key pair for evidence signing")
+    keygen.add_argument("--private-key", required=True)
+    keygen.add_argument("--public-key", required=True)
+
+    mycevo_export = sub.add_parser("export-mycevo-candidate", help="Export verified evidence for pending MycEvo review")
+    mycevo_export.add_argument("pack_dir")
+    mycevo_destination = mycevo_export.add_mutually_exclusive_group(required=True)
+    mycevo_destination.add_argument("--output-dir", help="Portable candidate and provenance directory")
+    mycevo_destination.add_argument("--mycevo-workspace", help="Initialized MycEvo workspace for candidate registration")
+    _signature_options(mycevo_export)
 
     build_outcome_cmd = sub.add_parser("build-outcome", help="Build D1/D3 outcome JSON for a run")
     build_outcome_cmd.add_argument("run_dir")
     build_outcome_cmd.add_argument("--horizon", choices=["d1", "d3"], required=True)
-    build_outcome_cmd.add_argument("--price-source", required=True)
+    build_outcome_cmd.add_argument("--price-source", required=True, help="Local v2 PIT slice or v1 price source")
+    build_outcome_cmd.add_argument("--version", choices=["v1", "v2"], default="v1")
+    build_outcome_cmd.add_argument("--benchmark-source", help="Optional synchronized v2 benchmark JSON slice")
 
     evaluate_run_cmd = sub.add_parser("evaluate-run", help="Evaluate a run directory")
     evaluate_run_cmd.add_argument("run_dir")
+    evaluate_run_cmd.add_argument("--version", choices=["v1", "v2"], default="v1")
     evaluate_run_cmd.add_argument("--horizon", choices=["d1", "d3"], default="d1")
 
     register = sub.add_parser("register-candidate", help="Register a rule candidate")
@@ -252,6 +301,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_WORKSPACE_DB,
         help="SQLite rule library the proposed challenger is mirrored into (default: state/workspace/review.db)",
     )
+
+    for tracked in (capture, evaluate_run_cmd, build_evidence, replay_evidence, loop_cmd, self_evolve):
+        tracked.add_argument("--task-root", help="Root containing state/tasks.sqlite3 for this command")
+
+    task_list = sub.add_parser("list-tasks", help="List local harness tasks")
+    task_list.add_argument("--root", default=".")
+    task_list.add_argument("--status", choices=get_args(TaskStatus))
+    task_list.add_argument("--limit", type=int, default=50)
+    show_task = sub.add_parser("show-task", help="Show a task, its steps and its recovery checkpoint")
+    show_task.add_argument("task_id")
+    show_task.add_argument("--root", default=".")
 
     confirm = sub.add_parser("confirm-promotion", help="Record a manual promotion decision")
     confirm.add_argument("promotion_packet")
@@ -556,34 +616,107 @@ def main(argv: list[str] | None = None) -> int:
                 agent_name=args.agent_name,
                 agent_version=args.agent_version,
                 agent_interface=args.agent_interface,
+                task_root=args.task_root,
             )
         )
         return 0
 
     if args.command == "build-evidence-pack":
-        result = build_evidence_pack(
-            args.output_dir,
-            args.sample_dirs,
-            _read_json(args.rule_candidate),
-            horizon=args.horizon,
-        )
+        try:
+            result = build_evidence_pack(
+                args.output_dir,
+                args.sample_dirs,
+                args.rule_candidate,
+                horizon=args.horizon,
+                signing_key=args.signing_key,
+                signer=args.signer,
+                task_root=args.task_root,
+                **({"pack_version": "v2"} if args.pack_version == "v2" else {}),
+            )
+        except (KeyError, OSError, TypeError, ValueError, OverflowError) as exc:
+            if args.pack_version == "v1":
+                raise
+            _print_json({"evidence_status": "blocked", "reason": str(exc), "safety": SAFETY_DECLARATION})
+            return 2
         _print_json(result)
         return 0
 
     if args.command == "replay-evidence-pack":
-        result = replay_evidence_pack(args.pack_dir)
+        result = replay_evidence_pack(
+            args.pack_dir,
+            trusted_keys=args.trusted_key,
+            trusted_keys_dir=args.trusted_keys_dir,
+            require_signature=args.require_signature,
+            task_root=args.task_root,
+        )
         _print_json(result)
         return 0 if result.get("evidence_status") == "verified" else 2
 
+    if args.command == "keygen":
+        try:
+            _print_json(generate_keypair(args.private_key, args.public_key))
+        except (ValueError, OSError) as exc:
+            _print_json({"error": str(exc), "safety": SAFETY_DECLARATION})
+            return 2
+        return 0
+
+    if args.command == "export-mycevo-candidate":
+        try:
+            result = export_mycevo_candidate(
+                args.pack_dir, output_dir=args.output_dir, mycevo_workspace=args.mycevo_workspace,
+                trusted_keys=args.trusted_key, trusted_keys_dir=args.trusted_keys_dir,
+                require_signature=args.require_signature,
+            )
+        except (ValueError, OSError, KeyError) as exc:
+            result = {"status": "blocked", "reason": str(exc), "promotion_performed": False, "safety": SAFETY_DECLARATION}
+        _print_json(result)
+        return 0 if result["status"] == "pending validation" else 2
+
     if args.command == "build-outcome":
+        if args.version == "v2":
+            from smartmoney_cub_harness.outcome import build_outcome_v2
+
+            try:
+                path = build_outcome_v2(
+                    args.run_dir, horizon=args.horizon, price_source=args.price_source,
+                    benchmark_source=args.benchmark_source,
+                )
+            except (KeyError, OSError, TypeError, ValueError, OverflowError) as exc:
+                _print_json({"status": "blocked", "reason": str(exc), "safety": SAFETY_DECLARATION})
+                return 2
+            _print_json({"status": "ok", "outcome_path": str(path), "safety": SAFETY_DECLARATION})
+            return 0
+        if args.benchmark_source is not None:
+            parser.error("--benchmark-source requires --version v2")
         resolved = resolve_price_source(args.price_source)
         outcome_path = build_outcome(args.run_dir, horizon=args.horizon, price_source=resolved)
         _print_json({"status": "ok", "outcome_path": str(outcome_path), "safety": SAFETY_DECLARATION})
         return 0
 
     if args.command == "evaluate-run":
-        _print_json(evaluate_run(args.run_dir, horizon=args.horizon))
+        if args.version == "v2":
+            from smartmoney_cub_harness.evaluator_v2 import evaluate_run_v2
+
+            try:
+                _print_json(evaluate_run_v2(args.run_dir, args.horizon))
+            except (KeyError, OSError, TypeError, ValueError, OverflowError) as exc:
+                _print_json({"status": "blocked", "reason": str(exc), "safety": SAFETY_DECLARATION})
+                return 2
+            return 0
+        _print_json(evaluate_run(args.run_dir, horizon=args.horizon, task_root=args.task_root))
         return 0
+
+    if args.command == "list-tasks":
+        if args.limit < 1:
+            parser.error("--limit must be positive")
+        tasks = TaskLedger(args.root).list_tasks(status=args.status, limit=args.limit)
+        _print_json({"tasks": tasks, "safety": SAFETY_DECLARATION})
+        return 0
+
+    if args.command == "show-task":
+        task = TaskLedger(args.root).show_task(args.task_id)
+        _print_json(task or {"error": "task_not_found", "safety": SAFETY_DECLARATION})
+        return 0 if task else 2
 
     if args.command == "register-candidate":
         candidate = _read_json(args.candidate)
@@ -635,6 +768,7 @@ def main(argv: list[str] | None = None) -> int:
                 horizon=args.horizon,
                 agent_trigger=args.agent_trigger,
                 root=args.root,
+                task_root=args.task_root,
             )
         )
         return 0
@@ -651,14 +785,10 @@ def main(argv: list[str] | None = None) -> int:
             horizon=args.horizon,
             state_root=args.state_root,
             resume=args.resume,
+            task_root=args.task_root,
+            workspace_db=args.workspace_db,
         )
-        # Mirror every candidate the loop wrote into the shared rule library, so a
-        # challenger proposed by self-evolve is visible next to one proposed by
-        # the review assistant. The loop's own JSON registry is untouched.
-        loop_dir = Path(args.state_root) / str(result["loop_id"])
-        result["workspace_sync"] = sync_registry_file_to_workspace(
-            loop_dir / "rule_registry.json", db_path=args.workspace_db
-        )
+        loop_dir = Path(args.state_root).expanduser() / str(result["loop_id"])
         if args.interactive_confirm and result.get("promotion_status") == "promotion_recommended":
             sys.stderr.write("Promotion recommended. Enter promote, defer, or reject: ")
             decision = input().strip().lower()

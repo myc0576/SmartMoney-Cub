@@ -4,9 +4,7 @@ import math
 from typing import Any, Sequence
 
 
-def normal_cdf(x: float) -> float:
-    """Standard normal cumulative distribution function."""
-    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+from smartmoney_cub_harness.stats import normal_cdf as normal_cdf
 
 
 def compute_accuracy(preds: Sequence[Any], targets: Sequence[Any]) -> float:

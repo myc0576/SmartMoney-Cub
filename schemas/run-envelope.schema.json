@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/myc0576/smartmoney-cub-harness/schemas/run-envelope.schema.json",
   "title": "Smartmoney Cub Run Envelope v1",
-  "description": "Read-only provenance envelope for one offline harness run. Permission scope is declarative and unverified; it is not a sandbox attestation.",
+  "description": "Read-only provenance envelope for one offline harness run, including local process isolation evidence when verified.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -25,6 +25,8 @@
   "properties": {
     "schema": { "const": "smartmoney_cub_run_envelope.v1" },
     "run_id": { "type": "string", "minLength": 1 },
+    "execution_id": { "type": "string", "format": "uuid" },
+    "permission_scope_verified": { "type": "boolean" },
     "decision_time": { "type": "string", "format": "date-time" },
     "mode": { "type": "string", "minLength": 1 },
     "safety": { "const": "READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE" },
@@ -65,6 +67,12 @@
           "timed_out": { "type": "boolean" },
           "status": { "enum": ["succeeded", "failed"] },
           "attempt": { "type": "integer", "minimum": 1 },
+          "started_monotonic_ns": { "type": "integer", "minimum": 0 },
+          "finished_monotonic_ns": { "type": "integer", "minimum": 0 },
+          "duration_ms": { "type": "number", "minimum": 0 },
+          "os_sandbox_activated": { "type": "boolean" },
+          "rlimits_applied": { "type": "boolean" },
+          "failure": { "type": "object", "required": ["code", "returncode", "stderr_path"] },
           "evidence": {
             "type": "object",
             "additionalProperties": false,
@@ -109,13 +117,66 @@
         "trade": { "const": false },
         "embedded_llm": { "const": false },
         "writes": { "const": "run_directory_only" },
-        "enforcement": { "const": "declarative" },
-        "verified": { "const": false }
-      }
+        "enforcement": { "enum": ["declarative", "os_sandbox"] },
+        "enforcement_mode": { "enum": ["declarative", "os_sandbox"] },
+        "verified": { "type": "boolean" },
+        "isolation_evidence": { "type": "object" }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "enforcement": { "const": "declarative" },
+            "enforcement_mode": { "const": "declarative" },
+            "verified": { "const": false }
+          }
+        },
+        {
+          "required": ["enforcement_mode", "isolation_evidence"],
+          "properties": {
+            "enforcement": { "const": "os_sandbox" },
+            "enforcement_mode": { "const": "os_sandbox" },
+            "verified": { "const": true },
+            "isolation_evidence": {
+              "required": [
+                "backend", "profile_sha256", "profile_summary", "network_blocked", "fs_write_scoped",
+                "env_sanitized", "rlimits_applied", "sensitive_reads_blocked"
+              ],
+              "properties": {
+                "backend": { "enum": ["sandbox-exec", "bwrap"] },
+                "profile_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "profile_summary": { "type": "string", "minLength": 1 },
+                "network_blocked": { "const": true },
+                "fs_write_scoped": { "const": true },
+                "env_sanitized": { "const": true },
+                "rlimits_applied": { "const": true },
+                "sensitive_reads_blocked": { "const": true }
+              }
+            }
+          }
+        }
+      ]
     },
     "champion_mutated": { "const": false },
     "core_rules_mutated": { "const": false }
   },
+  "if": { "properties": { "permission_scope": { "properties": { "verified": { "const": true } } } } },
+  "then": {
+    "required": ["permission_scope_verified"],
+    "properties": {
+      "permission_scope_verified": { "const": true },
+      "tool_calls": {
+        "minItems": 1,
+        "items": {
+          "required": ["os_sandbox_activated", "rlimits_applied"],
+          "properties": {
+            "os_sandbox_activated": { "const": true },
+            "rlimits_applied": { "const": true }
+          }
+        }
+      }
+    }
+  },
+  "else": { "properties": { "permission_scope_verified": { "const": false } } },
   "$defs": {
     "relativePath": {
       "type": "string",
