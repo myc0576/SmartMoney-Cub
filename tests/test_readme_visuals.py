@@ -206,8 +206,9 @@ def test_readme_gateway_mount_is_additive() -> None:
             "README.md preserves bilingual cover image markdown")
     assert_("![SmartMoney-Cub bilingual system flow](assets/smartmoney-cub-system-flow-bilingual.png)" in en,
             "README.md preserves bilingual system flow image markdown")
-    assert_("assets/benchmark/benchmark-hero-1200x630.png" in zh,
-            "README.zh-CN.md still contains benchmark hero image")
+    for path, body in ((README_EN, en), (README_ZH, zh)):
+        assert_(not re.search(r"\bjev\b|typesafe|openrouter_jev|assets/benchmark/", body, re.I),
+                f"{path.name} does not display the retired benchmark material")
 
     assert_("READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE" in en,
             "README.md still contains READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE")

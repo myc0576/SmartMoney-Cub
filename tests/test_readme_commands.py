@@ -113,8 +113,8 @@ def test_readmes_document_isolated_installation_and_cli_upgrades():
     for readme in readmes:
         assert "python -m venv .venv" in readme
         assert "py -m venv .venv" in readme
-        assert "pipx install smartmoney-cub-harness" in readme
-        assert "pipx upgrade smartmoney-cub-harness" in readme
+        assert "pipx install" in readme
+        assert f"smartmoney_cub_harness-{__version__}-py3-none-any.whl" in readme
         assert "smcub --version" in readme
         assert "docs/versioning.md" in readme
 
@@ -156,9 +156,9 @@ def test_readmes_document_control_plane_commands_and_boundaries():
         "no embedded LLM",
         "no broker connection",
         "no automatic trading",
-        "declarative, unverified policy record",
-        "not a subprocess sandbox",
-        "only selects the disposable `tmp/sandbox` output namespace",
+        "`declarative` with verification false",
+        "`--sandbox` selects the artifact output directory",
+        "pinned public key",
         "evidence_pack.sha256",
     ):
         assert phrase in readme
@@ -168,11 +168,14 @@ def test_readmes_document_control_plane_commands_and_boundaries():
         "不内置 LLM",
         "不连接券商",
         "不自动交易",
-        "声明式、未经验证的策略记录",
-        "不是子进程沙箱",
-        "只选择一次性的 `tmp/sandbox` 输出目录",
+        "`declarative`，验证状态为假",
+        "`--sandbox` 用于选择产物输出目录",
+        "预先信任的公钥",
         "evidence_pack.sha256",
     ):
+        assert phrase in zh_readme
+    for phrase in ("sandbox-exec", "bwrap", "[signing]", "Ed25519", "--require-signature"):
+        assert phrase in readme
         assert phrase in zh_readme
 
 
