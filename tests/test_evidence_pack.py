@@ -306,9 +306,14 @@ def test_replay_rejects_resealed_invalid_pack_manifest(tmp_path: Path, mutation:
 
     replay = replay_evidence_pack(output_dir)
 
-    assert replay["evidence_status"] == "pending_review"
+    if mutation == "wrong_schema":
+        assert replay["evidence_status"] == "blocked"
+        assert replay["reason"] == "unsupported_or_conflicting_pack_schema"
+    else:
+        assert replay["evidence_status"] == "pending_review"
     assert replay["promotion_gate"]["eligible_for_human_review"] is False
-    assert any(item.startswith("invalid_pack:") for item in replay["result_mismatches"])
+    if mutation != "wrong_schema":
+        assert any(item.startswith("invalid_pack:") for item in replay["result_mismatches"])
 
 
 def test_replay_handles_malformed_pack_manifest_without_raising(tmp_path: Path) -> None:

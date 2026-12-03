@@ -112,7 +112,21 @@ def test_ocr_text_carries_low_confidence_for_numbers_that_need_checking() -> Non
 def test_a_scanned_pdf_without_the_ocr_extra_reports_what_is_missing() -> None:
     # A PDF with no text layer and no OCR engine installed must return a
     # structured explanation instead of an exception or an empty success.
-    result = extractors.extract(b"%PDF-1.4\n%%EOF", file_name="scan.pdf", media_type="application/pdf")
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources <<>> >>",
+    ):
+        offsets.append(len(pdf))
+        pdf.extend(f"{len(offsets) - 1} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    result = extractors.extract(bytes(pdf), file_name="scan.pdf", media_type="application/pdf")
     assert result["status"] in {"engine_missing", "empty"}
     if result["status"] == "engine_missing":
         assert result["rows"] == []

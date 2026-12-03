@@ -213,6 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
     build_evidence.add_argument("output_dir")
     build_evidence.add_argument("--sample", dest="sample_dirs", action="append", required=True)
     build_evidence.add_argument("--rule-candidate", required=True)
+    build_evidence.add_argument("--pack-version", choices=["v1", "v2"], default="v1")
     build_evidence.add_argument("--horizon", choices=["d1", "d3"], default="d1")
     build_evidence.add_argument("--signing-key", help="Local Ed25519 private key in PEM format")
     build_evidence.add_argument("--signer", default="local signer", help="Public signer name bound to the signature")
@@ -237,10 +238,13 @@ def build_parser() -> argparse.ArgumentParser:
     build_outcome_cmd = sub.add_parser("build-outcome", help="Build D1/D3 outcome JSON for a run")
     build_outcome_cmd.add_argument("run_dir")
     build_outcome_cmd.add_argument("--horizon", choices=["d1", "d3"], required=True)
-    build_outcome_cmd.add_argument("--price-source", required=True)
+    build_outcome_cmd.add_argument("--price-source", required=True, help="Local v2 PIT slice or v1 price source")
+    build_outcome_cmd.add_argument("--version", choices=["v1", "v2"], default="v1")
+    build_outcome_cmd.add_argument("--benchmark-source", help="Optional synchronized v2 benchmark JSON slice")
 
     evaluate_run_cmd = sub.add_parser("evaluate-run", help="Evaluate a run directory")
     evaluate_run_cmd.add_argument("run_dir")
+    evaluate_run_cmd.add_argument("--version", choices=["v1", "v2"], default="v1")
     evaluate_run_cmd.add_argument("--horizon", choices=["d1", "d3"], default="d1")
 
     register = sub.add_parser("register-candidate", help="Register a rule candidate")
@@ -618,15 +622,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "build-evidence-pack":
-        result = build_evidence_pack(
-            args.output_dir,
-            args.sample_dirs,
-            args.rule_candidate,
-            horizon=args.horizon,
-            signing_key=args.signing_key,
-            signer=args.signer,
-            task_root=args.task_root,
-        )
+        try:
+            result = build_evidence_pack(
+                args.output_dir,
+                args.sample_dirs,
+                args.rule_candidate,
+                horizon=args.horizon,
+                signing_key=args.signing_key,
+                signer=args.signer,
+                task_root=args.task_root,
+                **({"pack_version": "v2"} if args.pack_version == "v2" else {}),
+            )
+        except (KeyError, OSError, TypeError, ValueError, OverflowError) as exc:
+            if args.pack_version == "v1":
+                raise
+            _print_json({"evidence_status": "blocked", "reason": str(exc), "safety": SAFETY_DECLARATION})
+            return 2
         _print_json(result)
         return 0
 
@@ -662,12 +673,36 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result["status"] == "pending validation" else 2
 
     if args.command == "build-outcome":
+        if args.version == "v2":
+            from smartmoney_cub_harness.outcome import build_outcome_v2
+
+            try:
+                path = build_outcome_v2(
+                    args.run_dir, horizon=args.horizon, price_source=args.price_source,
+                    benchmark_source=args.benchmark_source,
+                )
+            except (KeyError, OSError, TypeError, ValueError, OverflowError) as exc:
+                _print_json({"status": "blocked", "reason": str(exc), "safety": SAFETY_DECLARATION})
+                return 2
+            _print_json({"status": "ok", "outcome_path": str(path), "safety": SAFETY_DECLARATION})
+            return 0
+        if args.benchmark_source is not None:
+            parser.error("--benchmark-source requires --version v2")
         resolved = resolve_price_source(args.price_source)
         outcome_path = build_outcome(args.run_dir, horizon=args.horizon, price_source=resolved)
         _print_json({"status": "ok", "outcome_path": str(outcome_path), "safety": SAFETY_DECLARATION})
         return 0
 
     if args.command == "evaluate-run":
+        if args.version == "v2":
+            from smartmoney_cub_harness.evaluator_v2 import evaluate_run_v2
+
+            try:
+                _print_json(evaluate_run_v2(args.run_dir, args.horizon))
+            except (KeyError, OSError, TypeError, ValueError, OverflowError) as exc:
+                _print_json({"status": "blocked", "reason": str(exc), "safety": SAFETY_DECLARATION})
+                return 2
+            return 0
         _print_json(evaluate_run(args.run_dir, horizon=args.horizon, task_root=args.task_root))
         return 0
 

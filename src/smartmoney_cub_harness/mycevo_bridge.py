@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from smartmoney_cub_harness.evidence_pack import read_verified_candidate, replay_evidence_pack
+from smartmoney_cub_harness.evidence_pack_v2 import REPLAY_SCHEMA_V2
 from smartmoney_cub_harness.evidence_signing import canonical_bytes
 from smartmoney_cub_harness.local_files import atomic_write_bytes, scoped_artifact
 from smartmoney_cub_harness.schemas import SAFETY_DECLARATION
@@ -42,6 +43,8 @@ def export_mycevo_candidate(
         "champion_mutated": False,
         "safety": SAFETY_DECLARATION,
     }
+    if replay.get("schema") == REPLAY_SCHEMA_V2:
+        return {**result, "status": "blocked", "reason": "mycevo_v2_not_enabled_in_phase1"}
     if replay["evidence_status"] != "verified":
         return {
             **result, "status": "blocked", "reason": "evidence_replay_failed",

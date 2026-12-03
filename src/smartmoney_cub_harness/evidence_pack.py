@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
+from smartmoney_cub_harness import evidence_pack_v2
 from smartmoney_cub_harness.evidence_signing import (
     SIGNATURE_NAME,
     PackSigner,
@@ -275,7 +276,11 @@ def build_evidence_pack(
     signing_key: str | Path | None = None,
     signer: str = "local signer",
     task_root: str | Path | None = None,
+    pack_version: str = "v1",
 ) -> dict[str, Any]:
+    if pack_version not in ("v1", "v2"):
+        raise ValueError(evidence_pack_v2.SCHEMA_CONFLICT)
+    freeze = _freeze_pack if pack_version == "v1" else evidence_pack_v2.freeze_pack
     output_path = Path(output_dir).expanduser().resolve()
     ledger = TaskLedger(task_root or output_path.parent)
     with ledger.start("build-evidence-pack") as task:
@@ -294,7 +299,7 @@ def build_evidence_pack(
         task.checkpoint("inputs_validated", output_dir=ledger.display_path(output_path), horizon=horizon)
         with TemporaryDirectory(dir=output_path.parent, prefix=".evidence-") as scratch:
             staged = Path(scratch)
-            pack = _freeze_pack(task, staged, sample_dirs, candidate, horizon, pack_signer)
+            pack = freeze(task, staged, sample_dirs, candidate, horizon, pack_signer)
             with task.step("seal_and_sign"):
                 manifest = canonical_bytes(pack)
                 digest = hashlib.sha256(manifest).hexdigest()
@@ -474,6 +479,10 @@ def _load_pack(root: Path) -> tuple[dict[str, Any] | None, str | None, str | Non
         return None, None, "invalid_pack:malformed_json"
     if not isinstance(pack, dict):
         return None, None, "invalid_pack:not_an_object"
+    if pack.get("schema") == evidence_pack_v2.PACK_SCHEMA_V2:
+        return pack, seal, evidence_pack_v2.validate_pack(pack)
+    if pack.get("schema") != EVIDENCE_PACK_SCHEMA:
+        return pack, seal, evidence_pack_v2.SCHEMA_CONFLICT
     pack_errors = _pack_validation_errors(pack)
     if pack_errors:
         primary = "hash_inventory_mismatch" if "hash_inventory_mismatch" in pack_errors else pack_errors[0]
@@ -513,11 +522,22 @@ def replay_evidence_pack(
                 reason = None
             if reason is not None:
                 step.mark("failed", {"code": "validation_failed", "reason": reason})
+        is_v2 = pack is not None and pack.get("schema") == evidence_pack_v2.PACK_SCHEMA_V2
         if error or reason:
             report = _pending_replay(error or reason)
+            if error == evidence_pack_v2.SCHEMA_CONFLICT:
+                report.update(evidence_status="blocked", reason=error)
+            if is_v2:
+                report.update(
+                    evidence_pack_v2.PREVIEW, schema=evidence_pack_v2.REPLAY_SCHEMA_V2,
+                    evidence_status="blocked", reason=error or reason,
+                )
         else:
             assert pack is not None
-            report = _recompute_pack(task, root, pack)
+            if is_v2:
+                report = evidence_pack_v2.recompute_pack(root, pack, signature)
+            else:
+                report = _recompute_pack(task, root, pack)
         report.update(
             **signature, execution_id=task.execution_id, task_id=task.task_id, pack_sha256=digest,
         )

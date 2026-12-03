@@ -1,0 +1,114 @@
+{
+  "bridge": {
+    "candidate": "candidate.json",
+    "candidate_id": "smcub-673a3d45-0bbd-4212-937e-28bf522deb0e-2488440b9af2",
+    "champion_mutated": false,
+    "evidence": "evidence.json",
+    "evidence_status": "verified",
+    "execution_id": "673a3d45-0bbd-4212-937e-28bf522deb0e",
+    "metrics": {
+      "false_alert_rate": 0.0,
+      "future_leakage_count": 0,
+      "missed_opportunity_rate": 0.0,
+      "risk_contract_violation_rate": 0.0,
+      "sample_count": 1
+    },
+    "promotion_performed": false,
+    "provenance": "run.json",
+    "safety": "READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE",
+    "signature_status": "unsigned",
+    "signer_fingerprint": null,
+    "status": "pending validation"
+  },
+  "rejected": {
+    "champion_mutated": false,
+    "evidence_status": "pending_review",
+    "execution_id": "673a3d45-0bbd-4212-937e-28bf522deb0e",
+    "hash_mismatches": [
+      "samples/toy-sample/decision.json"
+    ],
+    "promotion_performed": false,
+    "reason": "evidence_replay_failed",
+    "result_mismatches": [],
+    "safety": "READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE",
+    "signature_status": "unsigned",
+    "signer_fingerprint": null,
+    "status": "blocked"
+  },
+  "replay": {
+    "evidence_status": "verified",
+    "execution_id": "673a3d45-0bbd-4212-937e-28bf522deb0e",
+    "failure_count": 0,
+    "hash_mismatches": [],
+    "horizon": "d1",
+    "metrics": {
+      "false_alert_rate": 0.0,
+      "future_leakage_count": 0,
+      "missed_opportunity_rate": 0.0,
+      "risk_contract_violation_rate": 0.0,
+      "sample_count": 1
+    },
+    "pack_sha256": "2488440b9af2459cc64723678057f7ca8eb2b0e873ac40779c0d244f931b108f",
+    "promotion_gate": {
+      "champion_mutated": false,
+      "core_rules_mutated": false,
+      "eligible_for_human_review": false,
+      "human_confirmation_required": true
+    },
+    "result_mismatches": [],
+    "rule_candidate_path": "rule_candidate.json",
+    "rule_candidate_sha256": "ce1191b6112cc31f4869a99af0826a07bc80ea16fa89d293478e844c92b9dc19",
+    "safety": "READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE",
+    "samples": [
+      {
+        "failed": false,
+        "safety": "READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE",
+        "sample_id": "toy-sample"
+      }
+    ],
+    "schema": "smartmoney_cub_evidence_replay.v1",
+    "signature_status": "unsigned",
+    "signer": null,
+    "signer_fingerprint": null,
+    "trailing_consecutive_failure_count": 0
+  },
+  "tampered": {
+    "evidence_status": "pending_review",
+    "execution_id": "673a3d45-0bbd-4212-937e-28bf522deb0e",
+    "failure_count": 1,
+    "hash_mismatches": [
+      "samples/toy-sample/decision.json"
+    ],
+    "horizon": "d1",
+    "metrics": {
+      "false_alert_rate": 0.0,
+      "future_leakage_count": 0,
+      "missed_opportunity_rate": 0.0,
+      "risk_contract_violation_rate": 0.0,
+      "sample_count": 1
+    },
+    "pack_sha256": "2488440b9af2459cc64723678057f7ca8eb2b0e873ac40779c0d244f931b108f",
+    "promotion_gate": {
+      "champion_mutated": false,
+      "core_rules_mutated": false,
+      "eligible_for_human_review": false,
+      "human_confirmation_required": true
+    },
+    "result_mismatches": [],
+    "rule_candidate_path": "rule_candidate.json",
+    "rule_candidate_sha256": "ce1191b6112cc31f4869a99af0826a07bc80ea16fa89d293478e844c92b9dc19",
+    "safety": "READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE",
+    "samples": [
+      {
+        "failed": true,
+        "safety": "READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE",
+        "sample_id": "toy-sample"
+      }
+    ],
+    "schema": "smartmoney_cub_evidence_replay.v1",
+    "signature_status": "unsigned",
+    "signer": null,
+    "signer_fingerprint": null,
+    "trailing_consecutive_failure_count": 1
+  }
+}
