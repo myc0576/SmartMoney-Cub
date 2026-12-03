@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures/test-fixtures';
 
@@ -184,4 +185,54 @@ test.describe('v2 checkup and governance', () => {
     // Chromium logs the intentionally mocked HTTP 404s as resource errors.
     expect(errors.filter(message => !/^Failed to load resource: .*404/.test(message))).toEqual([]);
   });
+});
+
+test('built workbench reads checkup and governance from the local server', async ({ page }, testInfo) => {
+  const server = spawn(process.env.PYTHON_BIN || 'python3', [
+    '-m', 'smartmoney_cub_harness.cli', 'trader', 'serve', '--mode', 'local',
+    '--host', '127.0.0.1', '--port', '0', '--no-browser', '--state-dir', testInfo.outputPath('workspace'),
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const closed = new Promise<void>(resolve => server.once('close', () => resolve()));
+  let startupLog = '';
+  server.stderr.setEncoding('utf8').on('data', chunk => { startupLog += chunk; });
+  server.on('error', error => { startupLog += error.message; });
+
+  try {
+    const address = () => startupLog.match(/smartmoney-cub trader: (http:\/\/127\.0\.0\.1:\d+\/)/)?.[1];
+    await expect.poll(address, { timeout: 10_000 }).toBeTruthy();
+    await page.goto(address()!);
+    const card = page.getByTestId('blotter-checkup');
+    const checkupResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v2/blotter-checkup' && response.request().method() === 'POST',
+    );
+    const fills = [
+      'date,time,symbol,side,price,quantity,fee',
+      '2025-01-02,09:35,000001,BUY,10,100,0',
+      '2025-01-03,10:05,000001,SELL,11,100,1',
+    ].join('\n');
+    await card.getByTestId('blotter-file').setInputFiles({ name: 'toy.csv', mimeType: 'text/csv', buffer: Buffer.from(fills) });
+    const upload = await checkupResponse;
+    expect(upload.status()).toBe(200);
+    expect(await upload.json()).toMatchObject({
+      safety, schema_version: 'workbench_checkup.v2', source: 'upload',
+      summary: { fill_count: 2, closed_episodes: 1, net_pnl: 99 },
+    });
+    await expect(card.locator('[data-attribution]')).toHaveCount(7);
+
+    const governanceResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v2/governance-status',
+    );
+    await openView(page, '策略实验室');
+    await page.getByRole('tab', { name: /规则库/ }).click();
+    const governance = await governanceResponse;
+    expect(governance.status()).toBe(200);
+    expect(await governance.json()).toMatchObject({
+      safety, schema_version: 'workbench_governance.v2',
+      authority: { champions: [], candidates: [] }, shadow: { sessions: [] },
+    });
+    await expect(page.getByTestId('v2-governance').getByText(safety, { exact: true })).toBeVisible();
+  } finally {
+    server.kill();
+    await closed;
+  }
 });
