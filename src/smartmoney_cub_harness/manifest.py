@@ -35,9 +35,7 @@ def validate_run_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     if "decision_time" in manifest and decision_time is None:
         errors.append("invalid_decision_time")
 
-    sources = manifest.get("data_sources")
-    if sources is None:
-        sources = []
+    sources = manifest.get("data_sources", [])
     if not isinstance(sources, list):
         errors.append("data_sources_not_list")
         sources = []
@@ -58,13 +56,19 @@ def validate_run_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
             errors.append(f"invalid_fetch_time:{name}")
         if "available_at" in source and available_at is None:
             errors.append(f"invalid_available_at:{name}")
-        if fetch_time is not None and available_at is not None and fetch_time > available_at:
-            errors.append(f"fetch_after_available:{name}")
-        if decision_time is not None and available_at is not None and available_at > decision_time:
-            errors.append(f"future_leakage:{name}")
+        if fetch_time is not None and available_at is not None:
+            if (fetch_time.tzinfo is None) != (available_at.tzinfo is None):
+                errors.append(f"timezone_mismatch_fetch_time:{name}")
+            elif fetch_time > available_at:
+                errors.append(f"fetch_after_available:{name}")
+        if decision_time is not None and available_at is not None:
+            if (decision_time.tzinfo is None) != (available_at.tzinfo is None):
+                errors.append(f"timezone_mismatch_decision_time:{name}")
+            elif available_at > decision_time:
+                errors.append(f"future_leakage:{name}")
 
         flag = source.get("data_quality_flag")
-        if flag in VALID_DATA_QUALITY_FLAGS:
+        if isinstance(flag, str) and flag in VALID_DATA_QUALITY_FLAGS:
             if flag != "ok":
                 warnings.append(f"data_source_{flag}:{name}")
         elif "data_quality_flag" in source:

@@ -44,10 +44,13 @@ test.describe('SmartMoney-Cub 复盘工作台 E2E 测试', () => {
     await expect(page.getByRole('tab', { name: /规则库/ })).toBeVisible();
     await expect(page.getByRole('tab', { name: /回测/ })).toBeVisible();
 
-    // 洞察页把重复错误与 Edge 库收在一页
+    // 洞察页保留重复错误、优势线索和模式画像的入口
     await page.locator('nav.sidebar button', { hasText: '洞察' }).first().click();
     await expect(page.getByRole('tab', { name: /重复错误/ })).toBeVisible();
-    await expect(page.getByRole('tab', { name: /Edge 库/ })).toBeVisible();
+    const edges = page.getByRole('tab', { name: '优势线索', exact: true });
+    await edges.click();
+    await expect(edges).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tab', { name: '模式画像', exact: true })).toBeVisible();
 
     // 演练只保留真实回放和模拟训练，不再混入账户考核。
     await page.locator('nav.sidebar button', { hasText: '演练' }).first().click();

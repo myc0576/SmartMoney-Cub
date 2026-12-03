@@ -142,6 +142,26 @@ def test_loop_preset_toy_works_outside_repository(tmp_path: Path):
     assert str(tmp_path) not in json.dumps(outcome)
 
 
+def test_loop_writes_to_explicit_root_outside_working_directory(tmp_path: Path):
+    output_root = tmp_path / "outputs"
+    output_root.mkdir()
+
+    summary = load_summary(run_cli("loop", "--root", str(output_root), cwd=tmp_path))
+
+    for key in REQUIRED_ARTIFACT_KEYS:
+        assert (output_root / summary[key]).is_file(), key
+    assert not (tmp_path / "tmp").exists()
+    assert summary["grade"] == "useful_alert"
+
+
+def test_loop_creates_explicit_output_root(tmp_path: Path):
+    output_root = tmp_path / "new" / "outputs"
+
+    summary = load_summary(run_cli("loop", "--root", str(output_root), cwd=tmp_path))
+
+    assert (output_root / summary["outcome_path"]).is_file()
+
+
 def test_loop_accepts_chinese_and_english_agent_triggers(tmp_path: Path):
     chinese = load_summary(run_loop("--preset", "toy", "--agent-trigger", "自进化", tmp_path=tmp_path))
     english = load_summary(run_loop("--preset", "toy", "--agent-trigger", "loop", tmp_path=tmp_path))

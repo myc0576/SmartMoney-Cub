@@ -42,7 +42,7 @@ dependencies = []
 
 [project.optional-dependencies]
 benchmark = ["Pillow>=10"]
-dev = ["pytest>=8"]
+dev = ["crossplane>=0.5.8", "pytest>=8", "PyYAML>=6"]
 hosted = ["psycopg[binary]>=3.2"]
 ocr = ["rapidocr>=3.0", "onnxruntime>=1.17", "pypdfium2>=4.30", "pypdf>=4.0"]
 pdf = ["pypdf>=4.0"]

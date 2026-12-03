@@ -289,6 +289,7 @@ def run_agent_loop(
         raise ValueError("horizon must be one of: d1, d3")
 
     root_path = Path(root).resolve()
+    root_path.mkdir(parents=True, exist_ok=True)
     decision_time = TOY_DECISION_TIME
     entries: list[dict[str, Any]] = []
 
@@ -399,7 +400,7 @@ def run_agent_loop(
     toy_prices = files("smartmoney_cub_harness").joinpath("data", "sample_prices.json")
     with as_file(toy_prices) as toy_price_path:
         outcome_path = build_outcome(
-            run_dir_rel,
+            run_dir,
             horizon=horizon,
             price_source=toy_price_path,
             price_source_label=TOY_PRICE_SOURCE,

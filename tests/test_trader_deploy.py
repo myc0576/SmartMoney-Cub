@@ -19,9 +19,11 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from importlib.metadata import requires
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 from smartmoney_cub_harness.trader.storage import open_store
 
@@ -41,6 +43,16 @@ def _doc() -> str:
 
 def _lowered_doc() -> str:
     return _doc().lower()
+
+
+def test_dev_extra_installs_deployment_test_dependencies() -> None:
+    requirements = [Requirement(item) for item in requires("smartmoney-cub-harness") or []]
+    dev_dependencies = {
+        requirement.name.lower()
+        for requirement in requirements
+        if requirement.marker and requirement.marker.evaluate({"extra": "dev"})
+    }
+    assert {"crossplane", "pyyaml"} <= dev_dependencies
 
 
 def test_product_readme_exists_and_states_v1_scope() -> None:
