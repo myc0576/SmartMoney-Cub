@@ -565,7 +565,9 @@ class ShadowPromotionStore:
         try:
             changed = self._champion_writer(connection, change, dict(artifact))
         finally:
-            connection.set_authorizer(None)
+            # Python 3.10 does not support clearing the authorizer with None.
+            # Restore authorization for the outer transaction's remaining work.
+            connection.set_authorizer(lambda *_: sqlite3.SQLITE_OK)
         if not connection.in_transaction:
             raise ValueError("champion_transaction_lost")
         if changed is not True:
