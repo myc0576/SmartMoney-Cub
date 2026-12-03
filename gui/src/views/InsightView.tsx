@@ -1,3 +1,4 @@
+import { CheckupInsights } from '../components/BlotterCheckupCard';
 import { useEffect, useState } from 'react';
 import { trader } from '../api';
 import type { MistakeCluster, MistakeResponse, EdgeResponse, InsightEvidence, InsightObservation, InsightPatternsResponse, PatternCandidate, Playbook } from '../types';
@@ -114,6 +115,7 @@ export function InsightView({ scheme, onOpenTrade }: {
       ) : null}
 
       <div className="muted" style={{ fontSize: 11 }}>{active.hint}</div>
+      <CheckupInsights />
     </div>
   );
 }

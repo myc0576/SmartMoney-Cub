@@ -31,7 +31,7 @@ The repository ships `finance-jev-v1`, a frozen offline evaluation suite contain
 
 ### 30-Second Quickstart
 
-The latest release is `v1.1.0`. GitHub Releases provides the matching wheel, source archive, and npm launcher package. The Python package is not on PyPI.
+The latest release is `v1.2.0`. GitHub Releases provides the matching wheel, source archive, and npm launcher package. The Python package is not on PyPI.
 
 ```bash
 # 1. Install harness and dev dependencies

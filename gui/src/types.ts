@@ -1377,3 +1377,68 @@ export interface InsightPatternsResponse extends SafetyEnvelope {
   filters?: Record<string, unknown>;
   truncated?: boolean;
 }
+
+export type V2Metric = string | number | boolean | null | V2Metric[] | { [key: string]: V2Metric };
+export type V2Metrics = Record<string, V2Metric>;
+export type AttributionStatus = 'ok' | 'insufficient_market_data' | 'insufficient_nav' | 'not_applicable'
+  | 'right_censored' | 'incomplete_lifecycle' | 'insufficient_samples';
+export type AttributionDimension = V2Metrics & { status: AttributionStatus };
+
+export interface BlotterCheckup {
+  safety: string;
+  schema_version: string | number;
+  source: string;
+  filename?: string | null;
+  summary: {
+    fill_count: number;
+    episode_count: number;
+    closed_episodes: number;
+    open_right_censored: number;
+    win_rate: number | null;
+    net_pnl: number | string | null;
+    fees_known_ratio: number | null;
+    blocking_errors: BlotterIssue[];
+    warnings: BlotterIssue[];
+  };
+  attribution: {
+    episodes: Record<string, Record<string, AttributionDimension>>;
+    capability_matrix: Record<string, V2Metrics>;
+    realized_by_currency: Record<string, V2Metrics>;
+  };
+  behavioral_biases: V2Metrics;
+  style_profile: V2Metrics;
+  plain_summary_bullets: string[];
+}
+
+export interface BlotterIssue {
+  code: string;
+  severity: 'error' | 'warning';
+  row?: number;
+  detail?: string;
+}
+
+export interface ShadowSessionStatus {
+  session_id: string;
+  status: string;
+  trading_days: number;
+  aligned_events: number;
+  drift_count: number;
+  hard_violations: number;
+  spec: {
+    window: { min_trading_days: number; min_aligned_events: number };
+  };
+}
+
+export interface V2GovernanceStatus {
+  safety: string;
+  schema_version: string | number;
+  authority: {
+    champions: V2Metrics[];
+    candidates: V2Metrics[];
+    recent_events: V2Metrics[];
+    pending_outbox: number;
+  };
+  shadow: { sessions: ShadowSessionStatus[] };
+  holdout: { reservations: V2Metrics[]; isolation_mode: string | null };
+  recent_tasks: V2Metrics[];
+}

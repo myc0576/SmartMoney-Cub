@@ -1,3 +1,4 @@
+import { BlotterCheckupCard } from '../components/BlotterCheckupCard';
 import { useMemo } from 'react';
 import type { Issue, OpenPosition, TradeLogEntry, TraderSummary } from '../types';
 import { Kpi, Panel, Sparkline, formatCost, formatMoney, formatPct, toneOf } from '../components/common';
@@ -91,6 +92,7 @@ export function OverviewView({
 
   return (
     <div className="grid" style={{ gap: 14 }}>
+      <BlotterCheckupCard />
       {ledgerStatus === 'needs_review' ? (
         <div className="notice">
           台账中有 {blocking.length} 条需要先确认的问题，未确认前这些成交不会进入统计。

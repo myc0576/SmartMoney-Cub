@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.0]
+
+- Reproduced and hardened the Lab 01 baseline with a durable task ledger,
+  Ed25519-signed evidence, OS sandbox controls, and a MycEvo bridge with
+  redacted candidate export.
+- Added offline scientific scoring v2 with sample eligibility, data quality,
+  and explicit handling of missing evidence.
+- Added FIFO `PositionEpisode` reconstruction, seven institutional attribution
+  dimensions, trading style profiles, and the versioned `dsl.v2` simulator.
+- Added budgeted RSI evolution, one-shot Holdout adjudication, signed Shadow
+  monitoring, and transactional champion promotion with explicit confirmation.
+- Synchronized the installable agent skill with the Phase 1–4 CLI workflows.
+- Added the 30-second blotter checkup for uploaded fills or local journal data,
+  an attribution and style panel, and a v2 governance panel in the Web Workbench.
+
+Safety declaration: `READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE`.
+
 ## 1.0.0 — Trader Product v1
 
 The 1.0 release. It converges two products into one package and one process:

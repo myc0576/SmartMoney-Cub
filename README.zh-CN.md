@@ -38,7 +38,7 @@ SmartMoney-Cub 原生支持 Jev（[TypeSafe 官方主页](https://typesafe.ai/) 
 
 ### 30 秒极速上手
 
-当前最新版本为 `v1.1.0`。可从 GitHub Releases 下载匹配的 wheel、源码包和 npm 启动器；Python 包尚未发布到 PyPI。
+当前最新版本为 `v1.2.0`。可从 GitHub Releases 下载匹配的 wheel、源码包和 npm 启动器；Python 包尚未发布到 PyPI。
 
 ```bash
 # 1. 安装核心库与开发依赖
@@ -307,7 +307,7 @@ python -m venv .venv
 当前发行渠道是 GitHub Releases。普通 CLI 用户可用 pipx 从最新已发布 tag 安装，让命令拥有独立环境：
 
 ```bash
-pipx install "git+https://github.com/myc0576/SmartMoney-Cub.git@v1.1.0"
+pipx install "git+https://github.com/myc0576/SmartMoney-Cub.git@v1.2.0"
 ```
 
 未来正式发布到 PyPI 后，可改用更短的安装和升级命令：

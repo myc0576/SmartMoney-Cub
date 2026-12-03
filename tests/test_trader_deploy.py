@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
+from smartmoney_cub_harness import __version__
 from smartmoney_cub_harness.trader.storage import open_store
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -215,10 +216,11 @@ def test_deploy_readme_documents_three_routes() -> None:
     assert "mode hosted" in readme
 
 
-def test_changelog_records_the_trader_product_at_the_top() -> None:
+def test_changelog_lists_the_current_release_and_retains_trader_product_v1() -> None:
     changelog = _read(REPO_ROOT / "CHANGELOG.md")
     entries = re.findall(r"(?m)^## .+$", changelog)
-    assert "Trader Product v1" in entries[0], entries[:3]
+    assert entries[0] == f"## [{__version__}]", entries[:3]
+    assert "## 1.0.0 — Trader Product v1" in entries[1:]
     assert "deferred past v1" in changelog
     assert "READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE" in changelog
 
