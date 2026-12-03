@@ -185,6 +185,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    for name, help_text in (
+        ("analyze-episodes", "Reconstruct local fill episodes and report attribution"),
+        ("analyze-style", "Describe local episode styles and evaluate PIT candidates"),
+        ("backtest-v2", "Simulate a v2 strategy on local PIT bars"),
+    ):
+        analysis = sub.add_parser(name, help=help_text)
+        analysis.add_argument("input", help="Path to one JSON input object")
+
     validate = sub.add_parser("validate-manifest", help="Validate a run manifest JSON file")
     validate.add_argument("manifest")
 
@@ -587,9 +595,44 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _phase2_analysis(command: str, payload: dict[str, Any]) -> dict[str, Any]:
+    from smartmoney_cub_harness.decision_quality import analyze_decision_quality
+    from smartmoney_cub_harness.episodes import rebuild_position_episodes
+    from smartmoney_cub_harness.trader.backtest.engine import run_backtest
+    from smartmoney_cub_harness.trader.backtest.dsl_v2 import validate_strategy_v2
+    from smartmoney_cub_harness.trader.style_model import analyze_style
+
+    if not isinstance(payload, dict):
+        raise ValueError("expected a JSON input object")
+    if command == "backtest-v2":
+        strategy = validate_strategy_v2(payload["strategy"])
+        return run_backtest(
+            strategy, payload["bars"], initial_cash=payload["initial_cash"],
+            fees_bps=payload.get("fees_bps", 0), slippage_bps=payload.get("slippage_bps", 0),
+        ).to_dict()
+    issues: list[dict[str, Any]] = []
+    episodes = rebuild_position_episodes(payload["fills"], market=payload.get("market", "UNKNOWN"),
+                                         allow_shorts=payload.get("allow_shorts", False), issues=issues)
+    if command == "analyze-style":
+        return {**analyze_style(episodes, evidence=payload.get("evidence")), "fill_issues": issues}
+    report = analyze_decision_quality(episodes, evidence=payload.get("evidence"),
+                                      observation_asof=payload.get("observation_asof"),
+                                      risk_set=payload.get("risk_set"))
+    return {**report, "position_episodes": [episode.to_dict() for episode in episodes], "fill_issues": issues}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command in {"analyze-episodes", "analyze-style", "backtest-v2"}:
+        try:
+            result = _phase2_analysis(args.command, _read_json(args.input))
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            _print_json({"status": "invalid_input", "error": str(exc), "safety": SAFETY_DECLARATION})
+            return 2
+        _print_json(result)
+        return 0
 
     if args.command == "validate-manifest":
         result = validate_run_manifest(_read_json(args.manifest))
