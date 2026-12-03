@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
+from random import Random
+
+from smartmoney_cub_harness.schemas import SAFETY_DECLARATION
 
 __all__ = [
     "normal_cdf", "brier_score", "log_loss", "wilson_ci",
     "mcnemar_test", "purged_embargoed_splits",
+    "paired_block_bootstrap_diff", "holm_bonferroni", "benjamini_yekutieli",
 ]
 
 LOG_LOSS_EPS = 1e-6
@@ -123,3 +128,101 @@ def purged_embargoed_splits(
         test_end = max(intervals[index][1] for index in test) + embargo
         train = [index for index, (start, end) in enumerate(intervals) if end < test_start or start > test_end]
         yield train, test
+
+
+def paired_block_bootstrap_diff(
+    challenger_series: Sequence[float], baseline_series: Sequence[float],
+    block_ids: Sequence[str | int], *, n_resamples: int = 2000,
+    alpha: float = 0.05, seed: int = 42,
+) -> dict:
+    """Bootstrap the mean paired difference, drawing whole opportunity blocks.
+
+    Each draw has the original number of blocks. The mean's denominator is
+    the number of paired opportunities in that draw, including repeated blocks.
+    """
+    if not len(challenger_series) == len(baseline_series) == len(block_ids):
+        raise ValueError("paired series and block IDs must have the same length")
+    if type(n_resamples) is not int or n_resamples < 1 or type(seed) is not int:
+        raise ValueError("expected positive n_resamples and an integer seed")
+    _unit_interval(alpha, "alpha", interior=True)
+    blocks: dict[str | int, list[float]] = {}
+    for challenger, baseline, block in zip(challenger_series, baseline_series, block_ids):
+        if not all(_finite(value) for value in (challenger, baseline)):
+            raise ValueError("paired observations must be finite numbers")
+        if type(block) not in (str, int) or block == "":
+            raise ValueError("block IDs must be nonempty strings or integers")
+        difference = float(challenger) - float(baseline)
+        if not math.isfinite(difference):
+            raise ValueError("paired difference must be finite")
+        blocks.setdefault(block, []).append(difference)
+    count = len(block_ids)
+    estimate = math.fsum(diff / count for diffs in blocks.values() for diff in diffs) if count else None
+    result = {
+        "status": "ok" if len(blocks) >= 5 else "inconclusive",
+        "n_blocks": len(blocks), "n_pairs": count, "estimate": estimate,
+        "alpha": alpha, "ci": None, "ci_lower": None,
+        "safety": SAFETY_DECLARATION,
+    }
+    if len(blocks) < 5:
+        return result
+    rng = Random(seed)
+    population = tuple(blocks.values())
+    samples = []
+    for _ in range(n_resamples):
+        draw = rng.choices(population, k=len(population))
+        size = sum(map(len, draw))
+        samples.append(math.fsum(diff / size for diffs in draw for diff in diffs))
+    samples.sort()
+    interval = (_quantile(samples, alpha / 2), _quantile(samples, 1 - alpha / 2))
+    return {**result, "ci": interval, "ci_lower": interval[0]}
+
+
+def _finite(value: object) -> bool:
+    return type(value) in (int, float) and -math.inf < value < math.inf and abs(value) <= sys.float_info.max
+
+
+def _unit_interval(value: float, name: str, *, interior: bool = False) -> None:
+    if (not _finite(value) or not 0 <= value <= 1 or (interior and value in (0, 1))):
+        raise ValueError(f"{name} must be a finite number in {'(0, 1)' if interior else '[0, 1]'}")
+
+
+def _quantile(ordered: Sequence[float], probability: float) -> float:
+    index = (len(ordered) - 1) * probability
+    lower = int(index)
+    fraction = index - lower
+    return ordered[lower] * (1 - fraction) + ordered[math.ceil(index)] * fraction
+
+
+def holm_bonferroni(p_values: Sequence[float], *, alpha: float = 0.05) -> dict:
+    """Control family-wise error for a preregistered family, in input order."""
+    return _adjust_family(p_values, level=alpha, method="holm_bonferroni")
+
+
+def benjamini_yekutieli(p_values: Sequence[float], *, q: float = 0.10) -> dict:
+    """Control FDR under arbitrary dependence for a preregistered family."""
+    return _adjust_family(p_values, level=q, method="benjamini_yekutieli")
+
+
+def _adjust_family(p_values: Sequence[float], *, level: float, method: str) -> dict:
+    holm = method == "holm_bonferroni"
+    _unit_interval(level, "alpha" if holm else "q", interior=True)
+    for p in p_values:
+        _unit_interval(p, "p value")
+    order = sorted(range(len(p_values)), key=p_values.__getitem__)
+    size = len(order)
+    adjusted = [0.0] * size
+    if holm:
+        previous = 0.0
+        for rank, index in enumerate(order):
+            previous = min(1.0, max(previous, p_values[index] * (size - rank)))
+            adjusted[index] = previous
+    else:
+        harmonic = math.fsum(1 / rank for rank in range(1, size + 1))
+        previous = 1.0
+        for rank in range(size, 0, -1):
+            index = order[rank - 1]
+            previous = min(previous, p_values[index] * size * harmonic / rank)
+            adjusted[index] = previous
+    return {"method": method, "family_size": size, "level": level,
+            "adjusted_p_values": adjusted, "rejected": [p <= level for p in adjusted],
+            "safety": SAFETY_DECLARATION}

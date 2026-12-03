@@ -32,6 +32,8 @@
 | 分享数据包规范 | [share-pack.md](share-pack.md) (2.0KB) | 匿名化交易分享包打包、签名与去敏感化标准 | 实现或调试交易复盘导出/分享时 |
 | Trader API 接口 | [trader-api.md](trader-api.md) (8.6KB) | REST API 契约、请求与响应体格式、离线状态响应 | 前后端联调或调用本地服务时 |
 | Trader Oracle 预测机 | [trader-oracle.md](trader-oracle.md) (4.4KB) | 回测、前瞻偏差防护（available_at验证）与胜率检验 | 调试策略验证或指标回测机制时 |
+| 交割单归因与风格分析 | [phase2-analysis.md](phase2-analysis.md) | PositionEpisode、点时归因、折内风格建模与 DSL v2 | 使用离线分析及模拟 CLI 时 |
+| RSI 演化与晋级治理 | [phase3-4-rsi-governance.md](phase3-4-rsi-governance.md) | Dev 前推、Holdout 单次裁决、签名 Shadow、原子切换与 MycEvo 脱敏导出 | 执行离线规则演化和晋级审核时 |
 | 交易员产品规格说明 | [trader-product-spec.md](trader-product-spec.md) (3.8KB) | 产品设计目标、核心用例、数据流与技术栈约束 | 对齐产品交互与业务逻辑时 |
 | 交易产品全景 | [trader-product.md](trader-product.md) (8.0KB) | 功能特性全景、用户体验闭环、多账户与多资产支持 | 宏观了解产品形态与交付范围时 |
 | TradingAgents适配器 | [tradingagents-adapter.md](tradingagents-adapter.md) (5.3KB) | TradingAgents 框架通信协议与数据结构映射 | 与外部 TradingAgents 库联调时 |

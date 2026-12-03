@@ -26,7 +26,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Protocol, Sequence, runtime_checkable
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Protocol, Sequence, runtime_checkable
+
+if TYPE_CHECKING:
+    from smartmoney_cub_harness.trader.backtest.dsl_v2 import StrategySpecV2
 
 from smartmoney_cub_harness.schemas import SAFETY_DECLARATION
 from smartmoney_cub_harness.trader.backtest.dsl import (
@@ -142,8 +145,8 @@ class _PendingOrder:
 
 
 def run_backtest(
-    spec: StrategySpec | Mapping[str, Any],
-    bars: Sequence[Bar] | Iterable[Bar],
+    spec: StrategySpec | StrategySpecV2 | Mapping[str, Any],
+    bars: Iterable[Bar] | Iterable[dict[str, Any]],
     *,
     initial_cash: float,
     fees_bps: float = 0.0,
@@ -158,6 +161,13 @@ def run_backtest(
     A mapping is validated here and a spec object is used as given, so the
     interface accepts both without duplicating the DSL.
     """
+    from smartmoney_cub_harness.trader.backtest.dsl_v2 import DSL_SCHEMA, StrategySpecV2
+
+    if isinstance(spec, StrategySpecV2) or (isinstance(spec, Mapping) and spec.get("schema") == DSL_SCHEMA):
+        from smartmoney_cub_harness.trader.backtest.engine_v2 import run_backtest_v2
+
+        return run_backtest_v2(spec, bars, initial_cash=initial_cash, fees_bps=fees_bps,
+                               slippage_bps=slippage_bps)
     strategy = spec if isinstance(spec, StrategySpec) else validate_strategy(spec)
     engine = _Engine(
         strategy=strategy,
