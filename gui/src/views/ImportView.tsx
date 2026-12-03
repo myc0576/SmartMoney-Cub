@@ -1,3 +1,4 @@
+import { BlotterCheckupCard } from '../components/BlotterCheckupCard';
 import { useCallback, useRef, useState } from 'react';
 import { api, readFileAsBase64, trader } from '../api';
 import type { Extraction, UploadResult } from '../types';
@@ -132,6 +133,7 @@ export function ImportView({ onImported }: { onImported: () => void }) {
 
   return (
     <div className="grid" style={{ gap: 14 }}>
+      <BlotterCheckupCard />
       <Panel title={t('import.title')}>
         <div
           className={'drop' + (dragging ? ' over' : '')}

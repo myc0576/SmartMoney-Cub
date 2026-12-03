@@ -240,3 +240,28 @@
   padding: 10px;
   background: var(--panel-2);
 }
+
+/* Optional v2 checkup and governance sections inside the existing workbench. */
+.v2-stack { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.v2-stack h3 { font-size: 12px; margin: 0; }
+.v2-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.v2-line > * { max-width: 100%; }
+.v2-drop { display: grid; gap: 8px; padding: 12px; text-align: left; }
+.v2-drop small, .v2-safety { font-size: 11px; }
+.v2-safety code { display: block; margin-bottom: 3px; }
+.v2-details { min-width: 0; }
+.v2-details > summary { cursor: pointer; font-weight: 600; }
+.v2-details[open] > summary { margin-bottom: 12px; }
+.v2-item { min-width: 0; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.v2-item .badge { white-space: normal; }
+.v2-list { margin: 0; padding-inline-start: 18px; }
+.v2-metrics { display: grid; gap: 5px; margin: 0; min-width: 0; }
+.v2-metrics > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 6px; }
+.v2-metrics dt, .v2-kpis dt { color: var(--muted); }
+.v2-metrics dd, .v2-kpis dd { margin: 0; min-width: 0; }
+.v2-item > .v2-metrics { margin-top: 6px; }
+.v2-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 105px), 1fr)); gap: 8px; margin: 0; }
+.v2-kpis > div { border-top: 1px solid var(--border); padding-top: 6px; }
+.v2-kpis dd, .v2-number { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.v2-kpis dd { font-size: 17px; font-weight: 600; }
+.v2-stack textarea { width: 100%; min-width: 0; resize: vertical; }

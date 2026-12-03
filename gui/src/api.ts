@@ -10,6 +10,7 @@ import type {
   TraderCalendar, TradeLogDetail, TraderHealth, TraderImportResult, TraderMeta,
   TraderSummaryEnvelope, TraderTrades, MistakeResponse, EdgeResponse,
   ConnectionsResponse, ConnectionManifest, ConnectionAccount, ConnectionStatus, Preferences, InsightPatternsResponse,
+  BlotterCheckup, V2GovernanceStatus,
 } from './types';
 
 let activeAccountId = '';
@@ -46,13 +47,38 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     payload = text ? JSON.parse(text) : null;
   } catch {
-    throw new Error(text.slice(0, 300) || 'invalid response');
+    throw Object.assign(new Error(text.slice(0, 300) || 'invalid response'), { status: response.status });
   }
   if (!response.ok) {
     throw Object.assign(new Error(payload?.error || 'request failed: ' + response.status), { status: response.status });
   }
   return payload as T;
 }
+
+// Legacy workbenches may not serve the optional v2 reads.
+async function readV2<T>(path: string, signal?: AbortSignal): Promise<T | null> {
+  try {
+    const result = await request<T>(path, { signal });
+    return result && typeof result === 'object' && 'schema_version' in result ? result : null;
+  } catch (error) {
+    if (apiStatus(error) === 404) return null;
+    throw error;
+  }
+}
+
+export function apiStatus(error: unknown): number | undefined {
+  return error instanceof Error && 'status' in error && typeof error.status === 'number'
+    ? error.status : undefined;
+}
+
+export const v2 = {
+  blotterCheckup: (signal?: AbortSignal) => readV2<BlotterCheckup>('/api/v2/blotter-checkup', signal),
+  runBlotterCheckup: (payload: { filename: string; content_base64: string; market: string } | { use_workspace: true }) =>
+    request<BlotterCheckup>('/api/v2/blotter-checkup', { method: 'POST', body: JSON.stringify(payload) }),
+  governanceStatus: (signal?: AbortSignal) => readV2<V2GovernanceStatus>('/api/v2/governance-status', signal),
+  abortShadow: (payload: { session_id: string; actor: string; note: string }) =>
+    request<unknown>('/api/v2/shadow/abort', { method: 'POST', body: JSON.stringify(payload) }),
+};
 
 // The trader product lives under /api/trader/* on the same local service, so
 // one process serves the review workbench and the journal. The route list is

@@ -1,3 +1,4 @@
+import { V2GovernancePanel } from '../components/V2GovernancePanel';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { RuleRecord } from '../types';
@@ -98,6 +99,7 @@ export function RulesView() {
       </div>
       {message ? <div className="notice">{message}</div> : null}
       {failure ? <Empty text={failure} /> : null}
+      <V2GovernancePanel />
       <Panel title={'Champion 规则（' + champions.length + '）'}>
         {error ? <Empty text={'规则库读取失败：' + error} /> : null}
         {!error && champions.length === 0 ? <Empty text="还没有已晋级的规则" /> : null}
