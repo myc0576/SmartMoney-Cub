@@ -45,6 +45,7 @@ from smartmoney_cub_harness.plugin_marketplace import MarketplaceStore
 from smartmoney_cub_harness.redaction import REDACTION_POLICY_VERSION
 from smartmoney_cub_harness.schemas import SAFETY_DECLARATION
 from smartmoney_cub_harness.store import DEFAULT_PORTFOLIO_ID, Store
+from smartmoney_cub_harness.workbench import v2_api
 
 # Local-only web service for the convergence workbench.
 #
@@ -1859,6 +1860,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
         try:
+            if v2_api.dispatch(self, path):
+                return
             if path == "/api/meta":
                 self._json(self.service.meta())
                 return
@@ -2026,6 +2029,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
+            if v2_api.dispatch(self, path):
+                return
             if path == "/api/import/upload":
                 self._json(self.service.upload(self._read_json()))
                 return
