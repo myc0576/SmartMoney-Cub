@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from smartmoney_cub_harness.promotion_authority import (
+    AUTHORITY_DB,
     _canonical,
     _create_tables,
     _digest,
@@ -143,7 +144,10 @@ def _coarse_verdict(value: Mapping[str, Any] | str) -> dict[str, Any]:
 class HoldoutLedger:
     """The trusted verifier owns reads and writes. Proposers receive coarse verdicts."""
 
-    def __init__(self, root: str | Path):
+    def __init__(self, root: str | Path, *, initialize: bool = True):
+        if not initialize:
+            self.path = Path(root) / AUTHORITY_DB
+            return
         self.path = initialize_promotion_authority(root)
         with _transaction(self.path, authority_write=True) as db:
             if db.execute(
@@ -238,7 +242,7 @@ class HoldoutLedger:
             return _reservation_record(_required_reservation(db, reservation_id))
 
     def get_reservation(self, reservation_id: str) -> dict[str, Any]:
-        with _transaction(self.path) as db:
+        with _transaction(self.path, read_only=True) as db:
             return _reservation_record(_required_reservation(db, reservation_id))
 
     def mark_reading_started(self, reservation_id: str) -> dict[str, Any]:

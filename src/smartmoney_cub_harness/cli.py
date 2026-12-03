@@ -3,11 +3,12 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any, get_args
 
-from smartmoney_cub_harness import __version__
+from smartmoney_cub_harness import __version__, governance_cli
 from smartmoney_cub_harness.benchmark.cli import handle_benchmark_cli, register_benchmark_commands
 from smartmoney_cub_harness.case_bank import collect_offline_case
 from smartmoney_cub_harness.evidence_pack import build_evidence_pack, replay_evidence_pack
@@ -20,7 +21,7 @@ from smartmoney_cub_harness.loop import run_agent_loop
 from smartmoney_cub_harness.manifest import validate_run_manifest
 from smartmoney_cub_harness.memory import save_memory_record
 from smartmoney_cub_harness.mentor_fit import build_mentor_fit
-from smartmoney_cub_harness.mycevo_bridge import export_mycevo_candidate
+from smartmoney_cub_harness.mycevo_bridge import export_mycevo_candidate, export_redacted_mycevo_candidate
 from smartmoney_cub_harness.outcome import build_outcome, resolve_price_source
 from smartmoney_cub_harness.plugin_cli import (
     plugin_catalog,
@@ -242,6 +243,9 @@ def build_parser() -> argparse.ArgumentParser:
     mycevo_destination.add_argument("--output-dir", help="Portable candidate and provenance directory")
     mycevo_destination.add_argument("--mycevo-workspace", help="Initialized MycEvo workspace for candidate registration")
     _signature_options(mycevo_export)
+    mycevo_export.add_argument("--redacted-v2", action="store_true", help="Export only verified, redacted v2 evidence")
+    mycevo_export.add_argument("--allow-dest", action="append", default=[], type=Path,
+                               help="Authorized destination root for redacted export (repeatable)")
 
     build_outcome_cmd = sub.add_parser("build-outcome", help="Build D1/D3 outcome JSON for a run")
     build_outcome_cmd.add_argument("run_dir")
@@ -591,6 +595,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_jev_commands(sub)
     register_benchmark_commands(sub)
+    governance_cli.register_governance_commands(sub)
 
     return parser
 
@@ -624,6 +629,15 @@ def _phase2_analysis(command: str, payload: dict[str, Any]) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command in governance_cli.COMMANDS:
+        try:
+            result = governance_cli.run_governance_command(args, _read_json)
+        except (OSError, ValueError, TypeError, KeyError, ArithmeticError, sqlite3.Error) as exc:
+            _print_json({"status": "blocked", "reason": str(exc), "safety": SAFETY_DECLARATION})
+            return 2
+        _print_json(result)
+        return 0
 
     if args.command in {"analyze-episodes", "analyze-style", "backtest-v2"}:
         try:
@@ -705,11 +719,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "export-mycevo-candidate":
         try:
-            result = export_mycevo_candidate(
-                args.pack_dir, output_dir=args.output_dir, mycevo_workspace=args.mycevo_workspace,
-                trusted_keys=args.trusted_key, trusted_keys_dir=args.trusted_keys_dir,
-                require_signature=args.require_signature,
-            )
+            options = dict(output_dir=args.output_dir, mycevo_workspace=args.mycevo_workspace,
+                           trusted_keys=args.trusted_key, trusted_keys_dir=args.trusted_keys_dir)
+            if args.redacted_v2:
+                result = export_redacted_mycevo_candidate(
+                    args.pack_dir, allowed_destination_roots=args.allow_dest, **options,
+                )
+            else:
+                if args.allow_dest:
+                    raise ValueError("--allow-dest requires --redacted-v2")
+                result = export_mycevo_candidate(args.pack_dir, require_signature=args.require_signature, **options)
         except (ValueError, OSError, KeyError) as exc:
             result = {"status": "blocked", "reason": str(exc), "promotion_performed": False, "safety": SAFETY_DECLARATION}
         _print_json(result)

@@ -397,14 +397,15 @@ class ShadowPromotionStore:
 
     def __init__(
         self, db_path: str | Path, trust_policy: TrustPolicy,
-        champion_writer: ChampionWriter | None = None,
+        champion_writer: ChampionWriter | None = None, *, initialize: bool = True,
     ) -> None:
         self.db_path = Path(db_path)
         self.trust_policy = trust_policy
         self._champion_writer = champion_writer
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.db_path)) as connection:
-            connection.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "\nCOMMIT;")
+        if initialize:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(self.db_path)) as connection:
+                connection.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "\nCOMMIT;")
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
@@ -423,7 +424,8 @@ class ShadowPromotionStore:
         return _restore_session(json.loads(row[0]))
 
     def get_session(self, session_id: str) -> ShadowSession:
-        with closing(sqlite3.connect(self.db_path)) as connection:
+        uri = self.db_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
             return self._load(connection, session_id)
 
     def _check_approval(self, spec: ShadowSpec, stage: str, artifact: dict) -> None:

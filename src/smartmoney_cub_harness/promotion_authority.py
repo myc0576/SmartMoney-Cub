@@ -8,15 +8,20 @@ import os
 import sqlite3
 import tempfile
 import uuid
+from collections.abc import Mapping
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 
 from smartmoney_cub_harness.schemas import SAFETY_DECLARATION
 from smartmoney_cub_harness.task_ledger import TaskLedger
 
+if TYPE_CHECKING:
+    from smartmoney_cub_harness.shadow_promotion import ChampionChange
+
 WRITE_DISABLED = "authority_write_not_enabled_in_phase1"
+AUTHORITY_DB = Path("state/promotion_authority.sqlite3")
 _REQUIRED_COUNTS = {
     "sample_count", "future_leakage_count", "failure_count",
     "false_alert_denominator", "missed_opportunity_denominator", "risk_contract_denominator",
@@ -110,13 +115,16 @@ def _require_text(**fields: str) -> None:
 
 
 @contextmanager
-def _transaction(path: Path, *, authority_write: bool = False) -> Iterator[sqlite3.Connection]:
-    with closing(sqlite3.connect(path, timeout=15)) as db, db:
+def _transaction(
+    path: Path, *, authority_write: bool = False, read_only: bool = False,
+) -> Iterator[sqlite3.Connection]:
+    database = path.resolve().as_uri() + "?mode=ro" if read_only else path
+    with closing(sqlite3.connect(database, uri=read_only, timeout=15)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         if authority_write:
             db.create_function("promotion_authority_writer", 0, lambda: 1)
-        db.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         yield db
 
 
@@ -216,7 +224,7 @@ def _upgrade_authority(db: sqlite3.Connection) -> None:
 
 
 def initialize_promotion_authority(root: str | Path, *, enable_writes: bool = False) -> Path:
-    path = Path(root) / "state" / "promotion_authority.sqlite3"
+    path = Path(root) / AUTHORITY_DB
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
     os.close(fd)
@@ -324,13 +332,102 @@ def _set_champion(db: sqlite3.Connection, request: dict[str, Any], previous: str
     return {"version": version, "previous_candidate_hash": previous}
 
 
+def _record_approval(
+    db: sqlite3.Connection, request: dict[str, Any], evaluation_hash: str,
+) -> str:
+    operation_id = request["operation_id"]
+    db.execute(
+        """INSERT INTO approvals(approval_id, evaluation_hash, actor, note, expires_at, binding)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (operation_id, evaluation_hash, request["actor"], request["note"], request["expires_at"], _canonical(request)),
+    )
+    return operation_id
+
+
+def _approve(db: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
+    scope, family = request["scope"], request["family"]
+    candidate_hash, incumbent_hash = request["candidate_hash"], request["incumbent_hash"]
+    signed = "shadow_approval" in request
+    replay = _replay(db, "promoted", request)
+    if replay is not None:
+        return replay
+    if request["expires_at"] <= _timestamp(_now()):
+        raise ValueError("approval_expired")
+    champion = _champion(db, scope, family)
+    _check_version(champion, request["expected_version"])
+    if incumbent_hash != (champion["candidate_hash"] if champion else None):
+        raise ValueError("incumbent_hash_conflict")
+    if candidate_hash == incumbent_hash:
+        raise ValueError("candidate_already_champion")
+    if _history_has(db, scope, family, candidate_hash, "revoked"):
+        raise ValueError("candidate_revoked")
+    latest = db.execute(
+        """SELECT * FROM evaluations WHERE candidate_hash = ? AND status IS NOT NULL
+           ORDER BY rowid DESC LIMIT 1""",
+        (candidate_hash,),
+    ).fetchone()
+    if latest is None or any(latest[field] != request[field] for field in (
+        "gate_version", "dataset_lineage", "pack_digest", "trust_policy",
+    )):
+        raise ValueError("latest_evaluation_binding_conflict")
+    metrics = json.loads(latest["metrics"])
+    if (signed or latest["incumbent_hash"] is not None or "paired_ci_lower" in metrics) and (
+        latest["incumbent_hash"] != incumbent_hash
+    ):
+        raise ValueError("evaluation_incumbent_conflict")
+    if _gate_blockers(metrics) or latest["status"] != "passed":
+        raise ValueError("latest_evaluation_blocked")
+    if signed and (latest["reservation_id"] is None or "paired_ci_lower" not in metrics):
+        raise ValueError("signed_cutover_requires_paired_holdout")
+    if latest["reservation_id"] is not None:
+        PromotionAuthority._check_holdout(db, dict(latest), metrics, scope=scope)
+    evaluation_hash = latest["evaluation_hash"]
+    approval_id = _record_approval(db, request, evaluation_hash)
+    return _emit(db, "promoted", request, approval_id=approval_id, status="active",
+                 evaluation_hash=evaluation_hash, **_set_champion(db, request, incumbent_hash))
+
+
+def _rollback(db: sqlite3.Connection, request: dict[str, Any]) -> dict[str, Any]:
+    scope, family, candidate_hash = request["scope"], request["family"], request["candidate_hash"]
+    replay = _replay(db, "rolled_back", request)
+    if replay is not None:
+        return replay
+    champion = _champion(db, scope, family)
+    _check_version(champion, request["expected_version"])
+    if not _history_has(db, scope, family, candidate_hash, "promoted"):
+        raise ValueError("candidate_never_promoted_in_scope")
+    if _history_has(db, scope, family, candidate_hash, "revoked"):
+        raise ValueError("candidate_revoked")
+    previous = champion["candidate_hash"]
+    if candidate_hash == previous:
+        raise ValueError("candidate_already_champion")
+    approval_id = None
+    if "shadow_approval" in request:
+        # Link the signed rollback to the evaluation used for the exact cutover.
+        row = db.execute(
+            """SELECT e.payload, a.evaluation_hash FROM promotion_events e
+               JOIN approvals a USING (approval_id) WHERE e.scope = ? AND e.family = ?
+               AND e.kind = 'promoted' AND e.candidate_hash = ? ORDER BY e.rowid DESC LIMIT 1""",
+            (scope, family, previous),
+        ).fetchone()
+        event = json.loads(row["payload"]) if row is not None else {}
+        if (event.get("version") != request["expected_version"]
+                or event.get("shadow_approval", {}).get("session_id") != request["shadow_approval"]["session_id"]
+                or champion["previous_candidate_hash"] != candidate_hash):
+            raise ValueError("shadow_rollback_binding_conflict")
+        approval_id = _record_approval(db, request, row["evaluation_hash"])
+    return _emit(db, "rolled_back", request, approval_id=approval_id, status="active",
+                 **_set_champion(db, request, previous))
+
 class PromotionAuthority:
     """The Phase 3 writer. A caller must opt in before any mutation is accepted."""
 
-    def __init__(self, root: str | Path, *, enable_writes: bool = False):
+    def __init__(self, root: str | Path, *, enable_writes: bool = False, initialize: bool = True):
         self.root = Path(root)
-        self.path = initialize_promotion_authority(root, enable_writes=enable_writes)
         self._enable_writes = enable_writes is True
+        self.path = self.root / AUTHORITY_DB
+        if initialize or self._enable_writes:
+            initialize_promotion_authority(root, enable_writes=enable_writes)
 
     def _write(self):
         if not self._enable_writes:
@@ -434,45 +531,7 @@ class PromotionAuthority:
                 "pack_digest": pack_digest, "trust_policy": trust_policy, "actor": actor, "note": note,
                 "operation_id": operation_id, "expires_at": _timestamp(expires_at),
             }
-            replay = _replay(db, "promoted", request)
-            if replay is not None:
-                return replay
-            if request["expires_at"] <= _timestamp(_now()):
-                raise ValueError("approval_expired")
-            champion = _champion(db, scope, family)
-            _check_version(champion, expected_version)
-            if incumbent_hash != (champion["candidate_hash"] if champion else None):
-                raise ValueError("incumbent_hash_conflict")
-            if candidate_hash == incumbent_hash:
-                raise ValueError("candidate_already_champion")
-            if _history_has(db, scope, family, candidate_hash, "revoked"):
-                raise ValueError("candidate_revoked")
-            latest = db.execute(
-                """SELECT * FROM evaluations WHERE candidate_hash = ? AND status IS NOT NULL
-                   ORDER BY rowid DESC LIMIT 1""",
-                (candidate_hash,),
-            ).fetchone()
-            if latest is None or any(latest[field] != request[field] for field in (
-                "gate_version", "dataset_lineage", "pack_digest", "trust_policy",
-            )):
-                raise ValueError("latest_evaluation_binding_conflict")
-            metrics = json.loads(latest["metrics"])
-            if (latest["incumbent_hash"] is not None or "paired_ci_lower" in metrics) and (
-                latest["incumbent_hash"] != incumbent_hash
-            ):
-                raise ValueError("evaluation_incumbent_conflict")
-            if _gate_blockers(metrics) or latest["status"] != "passed":
-                raise ValueError("latest_evaluation_blocked")
-            if latest["reservation_id"] is not None:
-                self._check_holdout(db, dict(latest), metrics, scope=scope)
-            db.execute(
-                """INSERT INTO approvals(approval_id, evaluation_hash, actor, note, expires_at, binding)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (operation_id, latest["evaluation_hash"], actor, note, request["expires_at"], _canonical(request)),
-            )
-            updated = _set_champion(db, request, incumbent_hash)
-            return _emit(db, "promoted", request, approval_id=operation_id, status="active",
-                         evaluation_hash=latest["evaluation_hash"], **updated)
+            return _approve(db, request)
 
     def rollback_champion(
         self, *, scope: str, family: str, candidate_hash: str, expected_version: int,
@@ -482,19 +541,46 @@ class PromotionAuthority:
                    "expected_version": expected_version, "actor": actor, "note": note, "operation_id": operation_id}
         with self._write() as db:
             _require_text(candidate_hash=candidate_hash, actor=actor, note=note)
-            replay = _replay(db, "rolled_back", request)
-            if replay is not None:
-                return replay
-            champion = _champion(db, scope, family)
-            _check_version(champion, expected_version)
-            if not _history_has(db, scope, family, candidate_hash, "promoted"):
-                raise ValueError("candidate_never_promoted_in_scope")
-            if _history_has(db, scope, family, candidate_hash, "revoked"):
-                raise ValueError("candidate_revoked")
-            previous = champion["candidate_hash"]
-            if candidate_hash == previous:
-                raise ValueError("candidate_already_champion")
-            return _emit(db, "rolled_back", request, status="active", **_set_champion(db, request, previous))
+            return _rollback(db, request)
+
+    def write_shadow_champion(
+        self, connection: sqlite3.Connection, change: ChampionChange, approval: Mapping[str, object], /,
+    ) -> bool:
+        """Apply a verified Shadow transition using its caller-owned transaction."""
+        if not self._enable_writes:
+            raise ValueError(WRITE_DISABLED)
+        database = next(path for _, name, path in connection.execute("PRAGMA database_list") if name == "main")
+        if not connection.in_transaction or Path(database).resolve() != self.path.resolve():
+            raise ValueError("shadow_authority_transaction_required")
+        row_factory = connection.row_factory
+        connection.row_factory = sqlite3.Row
+        connection.create_function("promotion_authority_writer", 0, lambda: 1)
+        try:
+            champion = _champion(connection, change.scope, change.family)
+            if (champion is None or champion["version"] != change.expected_version
+                    or champion["candidate_hash"] != change.from_hash):
+                return False
+            request = {
+                "scope": change.scope, "family": change.family, "candidate_hash": change.to_hash,
+                "expected_version": change.expected_version, "actor": change.actor,
+                "note": change.note, "operation_id": change.operation_id,
+                "expires_at": _timestamp(approval["expires_at"]), "shadow_approval": dict(approval),
+            }
+            if approval["approval_stage"] == "rollback":
+                _rollback(connection, request)
+            elif approval["approval_stage"] == "cutover":
+                request.update(
+                    incumbent_hash=change.from_hash, gate_version=approval["gate_version"],
+                    dataset_lineage=approval["dataset_lineage"], pack_digest=approval["pack_digest"],
+                    trust_policy=approval["trust_policy_hash"],
+                )
+                _approve(connection, request)
+            else:
+                raise ValueError("invalid_champion_transition")
+            return True
+        finally:
+            connection.create_function("promotion_authority_writer", 0, None)
+            connection.row_factory = row_factory
 
     def revoke_candidate(
         self, *, scope: str, family: str, candidate_hash: str, actor: str, note: str, operation_id: str,
@@ -530,18 +616,24 @@ class PromotionAuthority:
     def get_champion(self, *, scope: str, family: str) -> dict[str, Any]:
         """Read the pointer and the latest operational status in one snapshot."""
         _require_text(scope=scope, family=family)
-        with _transaction(self.path) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] != 2:
-                raise ValueError(WRITE_DISABLED)
+        unassigned = {"scope": scope, "family": family, "candidate_hash": None,
+                      "previous_candidate_hash": None, "version": 0,
+                      "status": "unassigned", "safety": SAFETY_DECLARATION}
+        if not self.path.exists():
+            return unassigned
+        with _transaction(self.path, read_only=True) as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version in (0, 1):
+                return unassigned
+            if version != 2:
+                raise ValueError("unsupported_promotion_authority_schema")
             champion = _champion(db, scope, family)
             state = db.execute(
                 """SELECT payload FROM promotion_events WHERE scope = ? AND family = ?
                    AND kind IN ('promoted', 'rolled_back', 'circuit_breaker') ORDER BY rowid DESC LIMIT 1""",
                 (scope, family),
             ).fetchone()
-            pointer = dict(champion) if champion else {
-                "scope": scope, "family": family, "candidate_hash": None, "previous_candidate_hash": None, "version": 0,
-            }
+            pointer = dict(champion) if champion else unassigned
             return {**pointer, "status": json.loads(state["payload"])["status"] if state else "unassigned",
                     "safety": SAFETY_DECLARATION}
 
