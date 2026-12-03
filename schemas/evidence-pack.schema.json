@@ -20,6 +20,18 @@
   ],
   "properties": {
     "schema": { "const": "smartmoney_cub_evidence_pack.v1" },
+    "execution_id": { "type": "string", "format": "uuid" },
+    "signing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "key_id", "public_key_sha256", "signer"],
+      "properties": {
+        "algorithm": { "const": "Ed25519" },
+        "key_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "public_key_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "signer": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
     "horizon": { "enum": ["d1", "d3"] },
     "rule_candidate_path": { "$ref": "#/$defs/relativePath" },
     "samples": {
@@ -38,6 +50,8 @@
         ],
         "properties": {
           "sample_id": { "type": "string", "minLength": 1 },
+          "execution_id": { "type": "string", "format": "uuid" },
+          "parent_execution_id": { "type": "string", "format": "uuid" },
           "paths": {
             "type": "object",
             "additionalProperties": false,

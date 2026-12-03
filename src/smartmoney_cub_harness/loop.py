@@ -18,6 +18,7 @@ from smartmoney_cub_harness.registry import register_candidate
 from smartmoney_cub_harness.run_capture import capture_run, get_command_preset
 from smartmoney_cub_harness.safety import redact
 from smartmoney_cub_harness.schemas import SAFETY_DECLARATION, VALID_HORIZONS
+from smartmoney_cub_harness.task_ledger import Task, TaskLedger
 
 LOOP_NAME = "observe_candidate_plan_position_outcome_review_rule_update"
 TOY_DECISION_TIME = "2026-06-01T15:30:00+08:00"
@@ -282,19 +283,28 @@ def run_agent_loop(
     horizon: str = "d1",
     agent_trigger: str = "",
     root: str | Path = ".",
+    task_root: str | Path | None = None,
+) -> dict[str, Any]:
+    root_path = Path(root).expanduser().resolve()
+    with TaskLedger(task_root or root_path).start("loop") as task:
+        return _run_agent_loop(task, root_path, preset, horizon, agent_trigger)
+
+
+def _run_agent_loop(
+    task: Task, root_path: Path, preset: str, horizon: str, agent_trigger: str
 ) -> dict[str, Any]:
     if preset != "toy":
         raise ValueError("loop currently supports only the offline toy preset")
     if horizon not in VALID_HORIZONS:
         raise ValueError("horizon must be one of: d1, d3")
 
-    root_path = Path(root).resolve()
     root_path.mkdir(parents=True, exist_ok=True)
     decision_time = TOY_DECISION_TIME
     entries: list[dict[str, Any]] = []
 
-    trigger_text = normalize_agent_trigger_text(agent_trigger)
-    intent = resolve_agent_trigger(trigger_text)
+    with task.step("resolve_agent_trigger"):
+        trigger_text = normalize_agent_trigger_text(agent_trigger)
+        intent = resolve_agent_trigger(trigger_text)
     entries.append(
         _trace_entry(
             "resolve_agent_trigger",
@@ -305,7 +315,8 @@ def run_agent_loop(
         )
     )
 
-    doctor_result = _doctor_payload(root_path)
+    with task.step("doctor"):
+        doctor_result = _doctor_payload(root_path)
     entries.append(
         _trace_entry(
             "doctor",
@@ -332,9 +343,15 @@ def run_agent_loop(
         decision_time=decision_time,
         timeout_seconds=300,
         sandbox=True,
+        parent_task=task,
     )
     run_dir = Path(capture_result["run_dir"])
     run_dir_rel = _display_path(run_dir, root_path)
+    task.checkpoint("captured", run_id=run_dir.name, run_dir=task.ledger.display_path(run_dir))
+    envelope = capture_result["run_envelope"]
+    if envelope["status"] != "completed" or not capture_result["manifest_validation"]["ok"]:
+        status = "blocked" if not capture_result["manifest_validation"]["ok"] else envelope["status"]
+        task.mark(status, {"code": "capture_requires_review", "capture_task_id": capture_result["task_id"]})
     decision_path = run_dir / "decision.json"
     decision_path_rel = _display_path(decision_path, root_path)
     decision = _read_json(decision_path)
@@ -367,9 +384,10 @@ def run_agent_loop(
         )
     )
 
-    plan = _decision_plan(decision)
-    plan_path = run_dir / "decision_plan.json"
-    _write_json(plan_path, plan)
+    with task.step("plan"):
+        plan = _decision_plan(decision)
+        plan_path = run_dir / "decision_plan.json"
+        _write_json(plan_path, plan)
     entries.append(
         _trace_entry(
             "plan",
@@ -382,9 +400,10 @@ def run_agent_loop(
         )
     )
 
-    position_check = _position_check(decision)
-    position_check_path = run_dir / "position_check.json"
-    _write_json(position_check_path, position_check)
+    with task.step("position_check"):
+        position_check = _position_check(decision)
+        position_check_path = run_dir / "position_check.json"
+        _write_json(position_check_path, position_check)
     entries.append(
         _trace_entry(
             "position_check",
@@ -397,14 +416,15 @@ def run_agent_loop(
         )
     )
 
-    toy_prices = files("smartmoney_cub_harness").joinpath("data", "sample_prices.json")
-    with as_file(toy_prices) as toy_price_path:
-        outcome_path = build_outcome(
-            run_dir,
-            horizon=horizon,
-            price_source=toy_price_path,
-            price_source_label=TOY_PRICE_SOURCE,
-        )
+    with task.step("build_outcome"):
+        toy_prices = files("smartmoney_cub_harness").joinpath("data", "sample_prices.json")
+        with as_file(toy_prices) as toy_price_path:
+            outcome_path = build_outcome(
+                run_dir,
+                horizon=horizon,
+                price_source=toy_price_path,
+                price_source_label=TOY_PRICE_SOURCE,
+            )
     outcome_path = Path(outcome_path)
     outcome = _read_json(outcome_path)
     outcome_path_rel = _display_path(outcome_path, root_path)
@@ -420,17 +440,18 @@ def run_agent_loop(
         )
     )
 
-    evaluation = evaluate_decision(decision, outcome)
-    evaluation.update(
-        {
-            "status": "evaluated",
-            "decision_path": decision_path_rel,
-            "outcome_path": outcome_path_rel,
-            "safety": SAFETY_DECLARATION,
-        }
-    )
-    evaluation_path = run_dir / "eval.json"
-    _write_json(evaluation_path, evaluation)
+    with task.step("evaluate"):
+        evaluation = evaluate_decision(decision, outcome)
+        evaluation.update(
+            {
+                "status": "evaluated",
+                "decision_path": decision_path_rel,
+                "outcome_path": outcome_path_rel,
+                "safety": SAFETY_DECLARATION,
+            }
+        )
+        evaluation_path = run_dir / "eval.json"
+        _write_json(evaluation_path, evaluation)
     evaluation_path_rel = _display_path(evaluation_path, root_path)
     entries.append(
         _trace_entry(
@@ -444,9 +465,10 @@ def run_agent_loop(
         )
     )
 
-    review = _review_payload(decision, outcome, evaluation, position_check)
-    review_path = run_dir / "review.json"
-    _write_json(review_path, review)
+    with task.step("review"):
+        review = _review_payload(decision, outcome, evaluation, position_check)
+        review_path = run_dir / "review.json"
+        _write_json(review_path, review)
     entries.append(
         _trace_entry(
             "review",
@@ -459,7 +481,8 @@ def run_agent_loop(
         )
     )
 
-    case_result = collect_offline_case(run_dir, run_dir / "case_record.json")
+    with task.step("collect_case"):
+        case_result = collect_offline_case(run_dir, run_dir / "case_record.json")
     case_record_path = Path(case_result["case_record_path"])
     case_record_path_rel = _display_path(case_record_path, root_path)
     entries.append(
@@ -474,7 +497,8 @@ def run_agent_loop(
         )
     )
 
-    memory_result = save_memory_record(case_record_path, run_dir / "memory.md")
+    with task.step("save_memory"):
+        memory_result = save_memory_record(case_record_path, run_dir / "memory.md")
     memory_record_path = Path(memory_result["memory_record_path"])
     memory_record_path_rel = _display_path(memory_record_path, root_path)
     entries.append(
@@ -490,18 +514,19 @@ def run_agent_loop(
     )
 
     ledger_path = run_dir / "evolution_ledger.jsonl"
-    ledger_event = append_ledger_event(
-        ledger_path,
-        "case_memory_saved",
-        {
-            "case_id": case_result.get("case_id"),
-            "grade": evaluation.get("grade"),
-            "case_record": case_record_path_rel,
-            "memory_record": memory_record_path_rel,
-            "champion_mutated": False,
-            "requires_human_confirmation": True,
-        },
-    )
+    with task.step("append_evolution_ledger"):
+        ledger_event = append_ledger_event(
+            ledger_path,
+            "case_memory_saved",
+            {
+                "case_id": case_result.get("case_id"),
+                "grade": evaluation.get("grade"),
+                "case_record": case_record_path_rel,
+                "memory_record": memory_record_path_rel,
+                "champion_mutated": False,
+                "requires_human_confirmation": True,
+            },
+        )
     ledger_path_rel = _display_path(ledger_path, root_path)
     entries.append(
         _trace_entry(
@@ -515,11 +540,12 @@ def run_agent_loop(
         )
     )
 
-    proposal = _challenger_rule_proposal(evaluation)
-    proposal_path = run_dir / "proposed_challenger_rule.json"
-    _write_json(proposal_path, proposal)
-    registry_path = run_dir / "rule_registry.json"
-    registry_result = register_candidate(registry_path, proposal, confirm_promote=False)
+    with task.step("propose_challenger_rule"):
+        proposal = _challenger_rule_proposal(evaluation)
+        proposal_path = run_dir / "proposed_challenger_rule.json"
+        _write_json(proposal_path, proposal)
+        registry_path = run_dir / "rule_registry.json"
+        registry_result = register_candidate(registry_path, proposal, confirm_promote=False)
     proposal_path_rel = _display_path(proposal_path, root_path)
     registry_path_rel = _display_path(registry_path, root_path)
     entries.append(
@@ -539,21 +565,22 @@ def run_agent_loop(
     )
 
     report_path = run_dir / "loop_report.md"
-    report_text = _generate_report(
-        trigger_text=trigger_text,
-        intent=intent,
-        preset=preset,
-        decision=decision,
-        outcome=outcome,
-        evaluation=evaluation,
-        plan=plan,
-        position_check=position_check,
-        proposal=proposal,
-        case_record_path=case_record_path_rel,
-        memory_record_path=memory_record_path_rel,
-        ledger_path=ledger_path_rel,
-    )
-    report_path.write_text(report_text, encoding="utf-8")
+    with task.step("write_report"):
+        report_text = _generate_report(
+            trigger_text=trigger_text,
+            intent=intent,
+            preset=preset,
+            decision=decision,
+            outcome=outcome,
+            evaluation=evaluation,
+            plan=plan,
+            position_check=position_check,
+            proposal=proposal,
+            case_record_path=case_record_path_rel,
+            memory_record_path=memory_record_path_rel,
+            ledger_path=ledger_path_rel,
+        )
+        report_path.write_text(report_text, encoding="utf-8")
     report_path_rel = _display_path(report_path, root_path)
     entries.append(
         _trace_entry(
@@ -568,11 +595,19 @@ def run_agent_loop(
     )
 
     trace_path = run_dir / "trace.jsonl"
-    _write_trace(trace_path, entries)
+    with task.step("write_trace"):
+        for entry in entries:
+            entry["execution_id"] = task.execution_id
+        _write_trace(trace_path, entries)
     trace_path_rel = _display_path(trace_path, root_path)
 
+    if evaluation["grade"] in {"invalid", "not_evaluated"} and task.status == "completed":
+        task.mark("pending_review", {"code": "validation_failed", "reason": evaluation["grade"]})
+    task.checkpoint("report_written", run_id=run_dir.name, run_dir=task.ledger.display_path(run_dir))
     summary = {
         "status": "ok",
+        "execution_id": task.execution_id,
+        "task_id": task.task_id,
         "loop_name": LOOP_NAME,
         "preset": preset,
         "horizon": horizon,

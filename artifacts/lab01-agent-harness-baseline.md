@@ -214,11 +214,133 @@ SmartMoney-Cub 可以把自己的成交、交易计划和复盘记录连起来�
 
 这个起点发布包版本为 1.1.0，包元数据标为 Alpha。本机复现了离线捕获、评估、回放、记忆、候选登记和 CSV 续跑，浏览器工作台及 Postgres 租户隔离也有新鲜测试证据。toy 样本用于复盘流程验证，真实行情、外部模型服务和托管生产环境未参加本次实验。
 
-仍待实现或验证的能力
+以下第 7 至 9 节记录从 `e7ee07e5fd18d47a17330d221a84c56a274a5e98` 开始的第二轮实验。第 1 至 6 节保留原始基线，包括当时的权限声明、缺口与测试统计。第二轮的日志、键对、数据库、MycEvo checkout 和浏览器截图都保存在本地忽略目录。
 
-- 通用任务级运行标识、状态、失败原因与计时，以及 capture/replay 的统一恢复机制。CSV loop 已有自己的本地检查点。
-- 证据包的身份签名与外部验证信任链。现有 SHA-256 封条用于本地字节一致性。
-- 外部命令的进程级权限隔离。Envelope 将权限记录为 `declarative` 和 `verified=false`，依赖调用环境落实进程限制。
-- MycEvo 经验 Demo 和对接在本工作树中尚无可运行入口。
+## 7. MycEvo Lab 01 基线
 
-报告沿用 `artifacts/` 中的工程记录位置。测试、浏览器截图、数据库与 toy 运行日志均为本地生成物。交付核对使用 `git diff --check`、上述门禁输出以及提交后的文件清单。
+真实 checkout 来自 `myc0576/MycEvo`，版本 `0.2.0rc1`，实测提交 `eb95617ee4488ec8739545b4e1947c1ea6ecc406`。测试使用独立 Python 3.12.14 venv、临时 MycEvo 用户目录和临时工作区。[MycEvo 源码快照](https://github.com/myc0576/MycEvo/tree/eb95617ee4488ec8739545b4e1947c1ea6ecc406)
+
+```bash
+lab="$PWD/tmp/lab01"
+git clone https://github.com/myc0576/MycEvo "$lab/mycevo"
+git -C "$lab/mycevo" switch --detach eb95617ee4488ec8739545b4e1947c1ea6ecc406
+python3 -m venv "$lab/mycevo-venv"
+"$lab/mycevo-venv/bin/python" -m pip install -e "$lab/mycevo" pytest jsonschema
+export MYCEVO_USER_ROOT="$lab/mycevo-user"
+evo="$lab/mycevo-venv/bin/mycevo"
+workspace="$lab/mycevo-baseline-workspace"
+
+"$evo" --root "$workspace" init --json
+"$evo" --root "$workspace" demo --json
+"$evo" --root "$workspace" doctor --json
+"$evo" --root "$workspace" status --json
+"$evo" --root "$workspace" provenance
+"$evo" --root "$workspace" mcp install codex --dry-run
+(cd "$lab/mycevo" && "$lab/mycevo-venv/bin/python" -m pytest -q)
+
+"$evo" --root "$workspace" evolve apply --workflow-id lab01-toy \
+  --champion-score 0.8 --candidate-score 0.81
+"$evo" --root "$workspace" evolve promote --workflow-id lab01-toy
+```
+
+| 命令 | 退出码 | 墙钟 | 产物及状态 |
+| --- | ---: | ---: | --- |
+| `init --json` | 0 | 5.421 s | 创建用户配置、工作区配置和种子目录 |
+| `demo --json` | 0 | 0.684 s | task → intake → candidate writeback → validation → closeout → recall。候选 `pending validation`，recall 1 条，`promotion_performed=false` |
+| `doctor --json` | 0 | 0.961 s | 工作区、引擎、Python 包、FastMCP 和 MCP 入口等 7 项检查全部通过 |
+| `status --json` | 0 | 0.511 s | `workspace_configured=true`。新工作区的 compatibility lock 和 engine version 为 null |
+| `provenance` | 0 | 0.426 s | 新增 `.mycevo/runs/<run_id>`，空参数场景下 `artifact_count=0` |
+| `mcp install codex --dry-run` | 0 | 0.289 s | `status=dry_run`，仅预览 Codex 配置 |
+| `pytest -q` | 0 | 24.614 s | 447 通过、3 跳过。pytest 计时 23.40 s |
+| `evolve apply` | 1 | 0.262 s | 改进 0.01 低于 0.05，留出测试未通过。状态 `reverted`，`apply_allowed=false`，`champion_preserved=true` |
+| `evolve promote` | 2 | 0.339 s | `human_confirmation_required` |
+
+| 链路 | MycEvo 代码位置与状态 |
+| --- | --- |
+| 初始化与诊断 | `src/mycevo/cli.py:main, init_command, doctor_command, status_command` → `core.py:resolve_paths` → `services.py:init_workspace, doctor, status` |
+| Demo 与回忆 | `services.py:run_demo` → `registry/knowledge.yaml` → `examples/demo-paper/{validation,closeout,recall}.json`。工作区的原生候选状态为 `pending validation`。真实 recall 入口走 `scripts/self_evolution_loop.py:recall` |
+| 溯源 | `cli.py:dispatch` → `services.py:record_provenance` → `provenance.py:record_run`。每次运行独立投递 `run.json`、`artifact_manifest.json` 与 `decision_record.json` |
+| 晋级门禁 | `cli.py:dispatch` → `evolution.py:evaluate_guard`。候选通过分数和留出测试后可进入实验，正式晋级仍需要人工决策 |
+| MCP 配置 | `cli.py:dispatch` → `mcp_installer.py:install`，实测使用 dry-run |
+
+## 8. 四项修复与验证
+
+### 8.1 统一任务和运行身份
+
+`src/smartmoney_cub_harness/task_ledger.py` 统一六个入口的任务数据。任务和步骤均保存状态、起止单调钟、耗时以及结构化失败原因。每次调用有独立 `task_id`。逻辑运行的 `execution_id` 串起 manifest、decision、envelope、证据样本和 loop。证据包有独立执行身份，回放复用它。CSV 续跑复用逻辑执行身份并沿用已完成案例，案例 manifest 还有各自的 ID 和 `parent_execution_id`。
+
+默认账本路径为 `<root>/state/tasks.sqlite3`。capture 和 loop 使用 `--root`，evaluate 从运行目录推导根目录，build 和 replay 使用证据包的父目录，self-evolve 使用 `--state-root`。六条入口均可使用 `--task-root` 汇入同一账本。
+
+```bash
+smcub list-tasks --root "$trial"
+smcub list-tasks --root "$trial" --status blocked
+smcub show-task "$task_id" --root "$trial"
+```
+
+实测两个不同输出根使用相同决策时间，目录名同为 `20260601_153100-after-close`，UUID 分别为 `2af763fa-c45f-43a7-a5e1-5431a96ab394`、`f5f161fb-cb54-4a3a-98c5-aef3091454a0`。二者各自评估为 `useful_alert`，回放的样本身份与原始 manifest 一致。启动缺失、超时和非零退出测试得到 `ENOENT`、`TimeoutExpired` 和退出 7，逐步保留 stderr 引用。POSIX 进程异常退出测试保留案例检查点，将任务和步骤标记为失败，实际结束时刻未知时保留空值。CSV 通过原有 `--resume <loop_id>` 继续，其他入口按检查点和失败原因重新执行。
+
+### 8.2 证据包签发与信任
+
+`src/smartmoney_cub_harness/evidence_signing.py` 使用 Ed25519 签发 `evidence_pack.sig.json`。签名覆盖规范化 manifest、总 SHA-256、签名者字段及 manifest 中的全部样本哈希。公钥的 DER SubjectPublicKeyInfo SHA-256 同时作为 `key_id` 和指纹。私钥由本地调用方保管，`keygen` 在 POSIX 上创建权限为 `0600` 的私钥文件。`[signing]` 提供可选加密依赖，基本离线安装可继续构建及回放无签名证据。
+
+```bash
+smcub keygen --private-key "$trial/keys/lab.key" --public-key "$trial/keys/lab.pub"
+smcub build-evidence-pack "$pack" --sample "$run" \
+  --rule-candidate examples/toy_strategy/sample_rule_candidate.json \
+  --signing-key "$trial/keys/lab.key" --signer "Lab 01"
+smcub replay-evidence-pack "$pack" --trusted-key "$trial/keys/lab.pub" --require-signature
+```
+
+两条 toy 样本的干净 wheel 实测签发 0.443 s、受信回放 0.315 s。回放的 `signature_status=verified`，SHA-256 与重算均通过，样本计数 2，误报率、漏报率、未来泄漏数、风险契约违规率均为 0。受信公钥也可通过 `--trusted-keys-dir` 提供。
+
+| 负面场景 | 回放退出码 | 签名与完整性结果 |
+| --- | ---: | --- |
+| 样本字节变化 | 2 | 原清单签名仍可验，文件哈希不匹配使证据进入 `pending_review` |
+| 签名字节变化 | 2 | `invalid_signature` |
+| 公钥未受信任 | 2 | `untrusted_key` |
+| 强制签名时包未签发 | 2 | `unsigned`，原因 `signature_required` |
+
+所有拒绝场景均为 `champion_mutated=false`。回归另覆盖删除已签清单的签名文件、重新封条后声明其他签名者，以及尝试信任包内公钥。
+
+### 8.3 进程隔离
+
+`src/smartmoney_cub_harness/process_isolation.py` 用固定环境白名单启动子进程，以 `resource.setrlimit` 限制 CPU、单文件大小、文件描述符和 core dump。macOS 使用 `sandbox-exec` 拒绝网络和敏感目录读取，写入限定在运行目录的 `work/`。Linux 探测 `bwrap`，使用网络命名空间、只读绑定及 socket 系统调用过滤补齐文件和网络约束，并按探针结果报告实际等级。`unshare` 单独可用时按未验证处理。
+
+macOS 26.6.2 arm64 的真实捕获测试使用一个可达的本机监听端口、目录外写入目标和合成 `.ssh` 文件。三项尝试都被内核拒绝，`errno=1`（`EPERM`）。broker、LLM、云凭据、SSH agent 和代理的五类环境变量均未传入。允许目录写入成功，子进程实测 CPU 为 10 s、文件上限为 8 MiB、文件描述符上限为 128。Envelope 上报 `enforcement_mode=os_sandbox`、`permission_scope_verified=true`，证据含 profile 摘要与 SHA-256。回归另强制验证无可用后端时的 `declarative` 和 `false`。内核拦截的实测平台为 macOS。
+
+### 8.4 MycEvo 候选桥接
+
+`src/smartmoney_cub_harness/mycevo_bridge.py` 先重放证据，再按已核定哈希读取同一条规则。L0 写 JSON 候选、证据和 MycEvo 格式的溯源记录。L1 使用 `[mycevo]` extra 读写已初始化工作区的 `registry/knowledge.yaml`，同时在 `.mycevo/runs/` 写溯源产物。候选保留安全声明、执行 UUID、签名状态、公钥指纹和样本统计，状态固定为 `pending validation`，`promotion_performed=false`。相同证据的重复导出复用产物及候选条目。
+
+```bash
+smcub export-mycevo-candidate "$pack" --output-dir "$trial/candidate" \
+  --trusted-key "$trial/keys/lab.pub" --require-signature
+smcub export-mycevo-candidate "$pack" --mycevo-workspace "$workspace" \
+  --trusted-key "$trial/keys/lab.pub" --require-signature
+MYCEVO_LAB01_CLI="$evo" python -m pytest tests/test_mycevo_bridge.py -q
+```
+
+独立联调共 4 通过，pytest 3.83 s，墙钟 4.41 s。真实 MycEvo 用例耗时 2.55 s，先执行 `registry validate`，再用 `recall` 找到已导入的 pending candidate，并用原生 `provenance` 对候选和证据重新计算 2 条哈希。尝试未经批准晋级仍退出 2。
+
+## 9. 评分与晋级只读核查
+
+| 源码 | 当前计算与规则 |
+| --- | --- |
+| `src/smartmoney_cub_harness/outcome.py:108`、`:126` | D1/D3 以决策日加 1/3 个自然日为目标，取首个达到目标的后续可用日，数据不足时用最后一个后续日。收益为 `round((exit_close / entry_close - 1) * 100, 2)`，最大不利变动为 `round((min_low / entry_close - 1) * 100, 2)`，最低价取决策日之后至退出日（含）。形态标记取退出日 fixture 字段。 |
+| `src/smartmoney_cub_harness/evaluator.py:8`、`:15` | 收益键按 D1 → D3 → 通用收益读取，缺失为 0。SILENT 且形态命中、收益 ≥3% 时记一次漏报。ERROR 返回 `not_evaluated`。其余观察若安全声明或所需字段缺失，记一次风险契约违规并标为 `invalid`。其余观察在收益 <0 且最大不利变动 ≤−3% 时记一次误报，其余为 `useful_alert`。 |
+| `src/smartmoney_cub_harness/registry.py:33`、`:48` | 样本 ≥20、误报率 ≤0.20、漏报率 ≤0.25、泄漏数和违规率均为 0。候选的证据失败数 >0 或评审状态 `blocked/pending_review` 也会阻塞。通过后可推荐，冠军变更要求显式确认。 |
+| `src/smartmoney_cub_harness/self_evolve.py:223`、`:284`、`:307`、`:331`、`:866` | 聚合以评估条数为分母，按 grade 计算误报、漏报，按风险评分位计算违规率，三率四舍五入到 4 位。泄漏计数基于含 `future_leakage` 的失败标签。复盘质量等权平均 thesis（≥10 字符）、风险字段完整性、数据质量（1 或 0.5）和可复现性，四舍五入到 3 位。候选用 registry 门槛形成 `blocked_challenger` 或 `promotion_recommended`，人工晋级路径重新检查门槛。 |
+
+前三个文件与起始提交逐字节一致，`self_evolve.py` 的评分、指标聚合、候选门槛及人工确认函数通过 AST 比对。
+
+## 10. 提交前门禁
+
+| 门禁 | 命令与结果 |
+| --- | --- |
+| 差异、语法、锁文件 | `git diff --check`、`git diff --cached --check`、Python `compileall` 和 `uv lock --check` 退出 0。旧版及真实隔离 envelope、签名和无签名 pack 均通过 JSON Schema 检查。 |
+| 全量 Python 与 Doctor | `MYCEVO_LAB01_CLI="$evo" PYTEST_ADDOPTS=-rs python tmp/lab01/with_pg.py ./scripts/dev-env.sh verify`，启用临时 PostgreSQL 16.2 和真实 MycEvo 联调。1163 通过、5 跳过，pytest 111.12 s，墙钟 117.25 s。Doctor 为 `ok`、`network_required=false`、`execution_integrations=disabled`，安全声明为 `READ_ONLY_NO_ORDER_NO_CANCEL_NO_TRADE`。 |
+| Chromium 与视觉 | `CI=1 ./scripts/dev-env.sh test e2e` 35 通过，墙钟 57.46 s。`./scripts/visual-check.sh 18531` 25/25，0 横向溢出、0 控制台错误，`artifacts/visual/report.json` 的 `summary.failed=[]`。TypeScript `tsc --noEmit` 退出 0。 |
+| 打包与离线安装 | `./scripts/dev-env.sh build package` 生成 1.1.0 wheel 和 sdist，墙钟 17.29 s。使用新建 venv 从本地 wheelhouse 以 `--no-index` 分别安装核心包与 `[signing,mycevo]`，两套 `pip check` 均通过。离线 smoke 总耗时 30.54 s。另原样抽取并执行了 CI 的 wheel 步骤，37.56 s 退出 0，覆盖 Doctor、捕获、签发、验签与候选导出。 |
+| MycEvo 真实联调 | 独立 MycEvo 套件 447 通过、3 跳过，桥接套件 4 通过。回忆、2 条工件哈希和人工晋级门禁均由该 checkout 的原生命令核对。 |
+
+Python 门禁的 5 个跳过来自 1 个外部 TypeSafe/Jev 调用和 4 个真实行情调用，均为显式 opt-in。打包仍会显示 setuptools 的现有 license 元数据弃用提示。第二轮的工作树日志位于 `tmp/lab01/hardening/`，交付提交可用 `git log -1 --format=%H -- artifacts/lab01-agent-harness-baseline.md` 查询。

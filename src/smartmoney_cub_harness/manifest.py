@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from smartmoney_cub_harness.safety import valid_execution_id
 from smartmoney_cub_harness.schemas import (
     REQUIRED_MANIFEST_FIELDS,
     REQUIRED_SOURCE_FIELDS,
@@ -30,6 +31,9 @@ def validate_run_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
 
     if manifest.get("safety") != SAFETY_DECLARATION:
         errors.append("missing_or_invalid_safety_declaration")
+    for field in ("execution_id", "parent_execution_id"):
+        if field in manifest and not valid_execution_id(manifest[field]):
+            errors.append(f"invalid_{field}")
 
     decision_time = parse_timestamp(manifest.get("decision_time"))
     if "decision_time" in manifest and decision_time is None:

@@ -6,7 +6,8 @@ import re
 from datetime import datetime
 from typing import Any
 
-from smartmoney_cub_harness.safety import is_relative_artifact_path, redact
+from smartmoney_cub_harness.process_isolation import ISOLATION_CHECKS
+from smartmoney_cub_harness.safety import SHA256_RE, is_relative_artifact_path, redact, valid_execution_id
 from smartmoney_cub_harness.schemas import RUN_ENVELOPE_SCHEMA, SAFETY_DECLARATION
 
 
@@ -51,6 +52,9 @@ TOOL_CALL_FIELDS = {
     "evidence",
 }
 EVIDENCE_FIELDS = {"stdout", "stderr", "metadata"}
+TIMING_FIELDS = {"started_monotonic_ns", "finished_monotonic_ns", "duration_ms"}
+COMMAND_ISOLATION_FIELDS = {"os_sandbox_activated", "rlimits_applied"}
+PERMISSION_SCOPE_DETAILS = {"enforcement_mode", "isolation_evidence"}
 
 
 def _canonical_sha256(value: Any) -> str:
@@ -98,6 +102,7 @@ def _failure_state(tool_calls: list[dict[str, Any]]) -> tuple[int, int, str]:
 def build_run_envelope(
     *,
     run_id: str,
+    execution_id: str | None = None,
     decision_time: str,
     mode: str,
     commands: list[dict[str, Any]],
@@ -105,6 +110,7 @@ def build_run_envelope(
     agent_name: str = "external-agent",
     agent_version: str | None = None,
     agent_interface: str = "command",
+    isolation_verification: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     redacted_commands = redact(commands)
     agent = {"name": agent_name, "version": agent_version, "interface": agent_interface}
@@ -130,8 +136,11 @@ def build_run_envelope(
                 "status": _actual_tool_status(returncode, timed_out),
                 "attempt": attempt,
                 "evidence": evidence,
+                **{key: result[key] for key in TIMING_FIELDS | COMMAND_ISOLATION_FIELDS if key in result},
             }
         )
+        if result.get("failure"):
+            tool_calls[-1]["failure"] = redact(result["failure"])
         output_evidence.extend(evidence.values())
 
     failure_count, trailing_failure_count, status = _failure_state(tool_calls)
@@ -153,7 +162,53 @@ def build_run_envelope(
         "champion_mutated": False,
         "core_rules_mutated": False,
     }
+    if execution_id is not None:
+        envelope["execution_id"] = execution_id
+    if isolation_verification is not None:
+        verified = bool(tool_calls) and all(
+            call.get("os_sandbox_activated") is True and call.get("rlimits_applied") is True for call in tool_calls
+        ) and all(isolation_verification.get(check) is True for check in ISOLATION_CHECKS)
+        enforcement = "os_sandbox" if verified else "declarative"
+        evidence = isolation_verification if verified else {
+            "reason": isolation_verification.get("reason", "command_isolation_unconfirmed"),
+            "env_sanitized": True,
+            "rlimits_applied": bool(tool_calls) and all(call.get("rlimits_applied") is True for call in tool_calls),
+        }
+        envelope["permission_scope"].update(
+            enforcement=enforcement, enforcement_mode=enforcement, verified=verified, isolation_evidence=evidence,
+        )
+        envelope["permission_scope_verified"] = verified
     return envelope
+
+
+def _validate_isolation(envelope: dict[str, Any], permissions: dict[str, Any], errors: list[str]) -> bool:
+    expanded = bool(PERMISSION_SCOPE_DETAILS.intersection(permissions)) or "permission_scope_verified" in envelope
+    expected = set(PERMISSION_SCOPE) | (PERMISSION_SCOPE_DETAILS if expanded else set())
+    if set(permissions) != expected:
+        errors.append("permission_scope fields do not match schema")
+    mode = permissions.get("enforcement_mode", "declarative")
+    if mode not in ("declarative", "os_sandbox"):
+        errors.append("permission_scope.enforcement_mode is invalid")
+    if permissions.get("enforcement") != mode:
+        errors.append(f"permission_scope.enforcement must be {mode}")
+    expected_verified = mode == "os_sandbox"
+    if permissions.get("verified") is not expected_verified:
+        errors.append(f"permission_scope.verified must be {str(expected_verified).lower()}")
+    if expanded and envelope.get("permission_scope_verified") is not expected_verified:
+        errors.append("permission_scope_verified must agree with enforcement_mode")
+    evidence = permissions.get("isolation_evidence")
+    if expanded and not isinstance(evidence, dict):
+        errors.append("permission_scope.isolation_evidence must be an object")
+    if expected_verified and isinstance(evidence, dict):
+        digest = evidence.get("profile_sha256")
+        if not (
+            evidence.get("backend") in ("sandbox-exec", "bwrap")
+            and isinstance(digest, str) and SHA256_RE.fullmatch(digest)
+            and _is_non_empty_string(evidence.get("profile_summary"))
+            and all(evidence.get(check) is True for check in ISOLATION_CHECKS)
+        ):
+            errors.append("permission_scope.isolation_evidence is incomplete")
+    return expected_verified
 
 
 def validate_run_envelope(envelope: object) -> dict[str, Any]:
@@ -165,8 +220,10 @@ def validate_run_envelope(envelope: object) -> dict[str, Any]:
             "safety": SAFETY_DECLARATION,
         }
     errors: list[str] = []
-    if set(envelope) != RUN_ENVELOPE_FIELDS:
+    if set(envelope) - {"execution_id", "permission_scope_verified"} != RUN_ENVELOPE_FIELDS:
         errors.append("run envelope fields do not match schema")
+    if "execution_id" in envelope and not valid_execution_id(envelope["execution_id"]):
+        errors.append("execution_id must be a UUID")
     if envelope.get("schema") != RUN_ENVELOPE_SCHEMA:
         errors.append(f"schema must be {RUN_ENVELOPE_SCHEMA}")
     if not _is_non_empty_string(envelope.get("run_id")):
@@ -197,7 +254,7 @@ def validate_run_envelope(envelope: object) -> dict[str, Any]:
     output_evidence = raw_output_evidence if isinstance(raw_output_evidence, list) else []
     if envelope.get("safety") != SAFETY_DECLARATION:
         errors.append("safety declaration is missing or invalid")
-    if envelope.get("status") not in {"completed", "pending_review", "blocked"}:
+    if envelope.get("status") not in ("completed", "pending_review", "blocked"):
         errors.append(f"unsupported workflow status: {envelope.get('status')}")
     for field in ("champion_mutated", "core_rules_mutated"):
         if envelope.get(field) is not False:
@@ -206,8 +263,6 @@ def validate_run_envelope(envelope: object) -> dict[str, Any]:
     if not isinstance(raw_permissions, dict):
         errors.append("permission_scope must be an object")
     permissions = raw_permissions if isinstance(raw_permissions, dict) else {}
-    if isinstance(raw_permissions, dict) and set(raw_permissions) != set(PERMISSION_SCOPE):
-        errors.append("permission_scope fields do not match schema")
     for field in (
         "network",
         "broker_access",
@@ -221,10 +276,9 @@ def validate_run_envelope(envelope: object) -> dict[str, Any]:
             errors.append(f"permission_scope.{field} must be false")
     if permissions.get("writes") != "run_directory_only":
         errors.append("permission_scope.writes must be run_directory_only")
-    if permissions.get("enforcement") != "declarative":
-        errors.append("permission_scope.enforcement must be declarative")
-    if permissions.get("verified") is not False:
-        errors.append("permission_scope.verified must be false")
+    verified = _validate_isolation(envelope, permissions, errors)
+    if verified and not tool_calls:
+        errors.append("permission_scope.verified requires at least one sandboxed tool call")
     evidence_paths: list[str] = []
     reconciled_tool_calls: list[dict[str, str]] = []
     for index, call in enumerate(tool_calls):
@@ -232,8 +286,20 @@ def validate_run_envelope(envelope: object) -> dict[str, Any]:
         if not isinstance(call, dict):
             errors.append(f"{prefix} must be an object")
             continue
-        if set(call) != TOOL_CALL_FIELDS:
+        if set(call) - TIMING_FIELDS - COMMAND_ISOLATION_FIELDS - {"failure"} != TOOL_CALL_FIELDS:
             errors.append(f"{prefix} fields do not match schema")
+        if TIMING_FIELDS.intersection(call):
+            started = call.get("started_monotonic_ns")
+            finished = call.get("finished_monotonic_ns")
+            duration = call.get("duration_ms")
+            if not (
+                type(started) is int and type(finished) is int and 0 <= started <= finished
+                and type(duration) in (int, float) and duration == (finished - started) / 1_000_000
+            ):
+                errors.append(f"{prefix} monotonic timing is invalid")
+        for field in COMMAND_ISOLATION_FIELDS:
+            if (field in call and not isinstance(call[field], bool)) or (verified and call.get(field) is not True):
+                errors.append(f"{prefix}.{field} is invalid for the permission scope")
 
         for field in ("name", "started_at", "finished_at"):
             if not _is_non_empty_string(call.get(field)):
@@ -276,6 +342,15 @@ def validate_run_envelope(envelope: object) -> dict[str, Any]:
         else:
             evidence_paths.extend(evidence[field] for field in ("stdout", "stderr", "metadata"))
 
+        if "failure" in call:
+            failure = call["failure"]
+            if not (
+                isinstance(failure, dict) and _is_non_empty_string(failure.get("code"))
+                and evidence_valid and failure.get("stderr_path") == evidence["stderr"]
+                and failure.get("returncode") == returncode
+            ):
+                errors.append(f"{prefix}.failure must reference the failed command and stderr artifact")
+
         if returncode_valid and timed_out_valid:
             actual_status = _actual_tool_status(returncode, timed_out)
             reconciled_tool_calls.append({"status": actual_status})
@@ -302,6 +377,6 @@ def validate_run_envelope(envelope: object) -> dict[str, Any]:
     return {
         "valid": not errors,
         "errors": errors,
-        "permission_scope_verified": False,
+        "permission_scope_verified": verified and not errors,
         "safety": SAFETY_DECLARATION,
     }

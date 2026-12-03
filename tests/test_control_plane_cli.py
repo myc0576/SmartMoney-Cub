@@ -157,12 +157,15 @@ def test_build_evidence_pack_forwards_samples_rule_and_horizon(
     _write_json(rule_path, {"rule_id": "toy-rule", "family": "toy"})
     captured: dict = {}
 
-    def fake_build(output_dir, sample_dirs, rule_candidate, horizon="d1"):
+    def fake_build(output_dir, sample_dirs, rule_candidate, horizon, *, signing_key, signer, task_root):
         captured.update(
             output_dir=output_dir,
             sample_dirs=sample_dirs,
-            rule_candidate=rule_candidate,
+            rule_candidate=json.loads(Path(rule_candidate).read_bytes()),
             horizon=horizon,
+            signing_key=signing_key,
+            signer=signer,
+            task_root=task_root,
         )
         return {"schema": EVIDENCE_PACK_SCHEMA, "safety": SAFETY_DECLARATION}
 
@@ -180,6 +183,12 @@ def test_build_evidence_pack_forwards_samples_rule_and_horizon(
             str(rule_path),
             "--horizon",
             "d3",
+            "--signing-key",
+            "toy.key",
+            "--signer",
+            "Lab 01",
+            "--task-root",
+            str(tmp_path),
         ]
     )
 
@@ -189,6 +198,9 @@ def test_build_evidence_pack_forwards_samples_rule_and_horizon(
         "sample_dirs": ["run-a", "run-b"],
         "rule_candidate": {"rule_id": "toy-rule", "family": "toy"},
         "horizon": "d3",
+        "signing_key": "toy.key",
+        "signer": "Lab 01",
+        "task_root": str(tmp_path),
     }
     assert _read_stdout(capsys)["safety"] == SAFETY_DECLARATION
 
@@ -203,8 +215,12 @@ def test_replay_evidence_pack_exit_code_requires_verified_replay(
     evidence_status: str,
     expected_exit: int,
 ) -> None:
-    def fake_replay(pack_dir):
+    def fake_replay(pack_dir, *, trusted_keys, trusted_keys_dir, require_signature, task_root):
         assert pack_dir == "toy-pack"
+        assert trusted_keys == []
+        assert trusted_keys_dir is None
+        assert require_signature is False
+        assert task_root is None
         return {"evidence_status": evidence_status, "safety": SAFETY_DECLARATION}
 
     monkeypatch.setattr(cli, "replay_evidence_pack", fake_replay, raising=False)
@@ -244,8 +260,15 @@ def test_run_envelope_schema_matches_runtime_artifact_and_fixed_contract() -> No
     )
     permission_properties = properties["permission_scope"]["properties"]
     assert permission_properties["writes"]["const"] == "run_directory_only"
-    assert permission_properties["enforcement"]["const"] == "declarative"
-    assert permission_properties["verified"]["const"] is False
+    legacy, enforced = properties["permission_scope"]["oneOf"]
+    assert legacy["properties"]["enforcement"]["const"] == artifact["permission_scope"]["enforcement"]
+    assert legacy["properties"]["verified"]["const"] is artifact["permission_scope"]["verified"] is False
+    assert enforced["properties"]["enforcement"]["const"] == "os_sandbox"
+    assert enforced["properties"]["verified"]["const"] is True
+    proof = enforced["properties"]["isolation_evidence"]
+    for check in ("network_blocked", "fs_write_scoped", "env_sanitized", "rlimits_applied"):
+        assert check in proof["required"]
+        assert proof["properties"][check]["const"] is True
     assert all(
         permission_properties[name]["const"] is False
         for name in (
@@ -272,8 +295,10 @@ def test_evidence_pack_schema_matches_runtime_artifact_and_fixed_contract(tmp_pa
 
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert schema["$id"] == SCHEMA_ID_ROOT + "evidence-pack.schema.json"
-    assert set(schema["required"]) == set(artifact)
+    assert set(schema["required"]) | {"execution_id"} == set(artifact)
     properties = schema["properties"]
+    assert properties["execution_id"]["format"] == "uuid"
+    assert re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", artifact["execution_id"])
     assert properties["schema"]["const"] == EVIDENCE_PACK_SCHEMA
     assert properties["safety"]["const"] == SAFETY_DECLARATION
     assert set(properties["horizon"]["enum"]) == {"d1", "d3"}

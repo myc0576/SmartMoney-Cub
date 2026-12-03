@@ -39,6 +39,17 @@ SECRET_VALUE_RE = re.compile(
     r"AKIA[A-Z0-9]{8,}"
     r")\b"
 )
+UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+UUID_FIELDS = {"execution_id", "parent_execution_id", "task_id", "parent_task_id"}
+SHA256_FIELDS = {
+    "input_snapshot_sha256", "key_id", "manifest_sha256", "pack_sha256",
+    "profile_sha256", "public_key_sha256", "rule_candidate_sha256", "signer_fingerprint",
+}
+
+
+def valid_execution_id(value: object) -> bool:
+    return isinstance(value, str) and UUID_RE.fullmatch(value) is not None
 
 
 def looks_sensitive_key(key: str) -> bool:
@@ -62,6 +73,18 @@ def redact(value: Any) -> Any:
         redacted: dict[str, Any] = {}
         for key, nested in value.items():
             key_text = str(key)
+            if key_text in UUID_FIELDS and valid_execution_id(nested):
+                redacted[key] = nested
+                continue
+            if key_text in SHA256_FIELDS and isinstance(nested, str) and SHA256_RE.fullmatch(nested):
+                redacted[key] = nested
+                continue
+            if key_text == "hashes" and isinstance(nested, dict) and all(
+                is_relative_artifact_path(path) and isinstance(digest, str) and SHA256_RE.fullmatch(digest)
+                for path, digest in nested.items()
+            ):
+                redacted[key] = nested.copy()
+                continue
             redacted[key] = REDACTED if looks_sensitive_key(key_text) else redact(nested)
         return redacted
     if isinstance(value, list):
